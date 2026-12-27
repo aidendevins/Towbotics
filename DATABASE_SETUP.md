@@ -40,5 +40,5 @@ If you want analytics to work locally:
 
 1. After Railway adds PostgreSQL and redeploys:
    - Visit your site (not /admin) to trigger a page view.
-   - Go to `/admin`, log in with `0612`, and check if page views appear.
+   - Go to `/admin`, log in with the `ADMIN_PASSWORD` you set in Railway, and check if page views appear.
 2. Redeploy or restart the backend — analytics should persist now.

@@ -14,10 +14,9 @@ import {
   ResponsiveContainer,
   Legend,
 } from 'recharts';
+import { API_URL, Login, auth, signOut, signedIn } from './Login';
 import './index.css';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api';
-const ADMIN_PASSWORD = '0612';
 
 const CHART_COLORS = ['#f59e0b', '#06b6d4', '#8b5cf6', '#10b981', '#f43f5e', '#6366f1'];
 
@@ -104,8 +103,7 @@ function useChartData(pageViews, events) {
 }
 
 export default function Admin() {
-  const [authenticated, setAuthenticated] = useState(false);
-  const [password, setPassword] = useState('');
+  const [authenticated, setAuthenticated] = useState(signedIn);
   const [error, setError] = useState('');
   const [pageViews, setPageViews] = useState([]);
   const [events, setEvents] = useState([]);
@@ -121,7 +119,7 @@ export default function Admin() {
   const blockIp = (ip, note = '') => {
     fetch(`${API_URL}/admin/blocked-ips`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer 0612' },
+      headers: { 'Content-Type': 'application/json', ...auth() },
       body: JSON.stringify({ ip, note }),
     }).then(() => setBlockedIps(prev => [...prev.filter(b => b.ip !== ip), { ip, note, createdAt: new Date().toISOString() }]));
   };
@@ -129,7 +127,7 @@ export default function Admin() {
   const unblockIp = (ip) => {
     fetch(`${API_URL}/admin/blocked-ips/${encodeURIComponent(ip)}`, {
       method: 'DELETE',
-      headers: { Authorization: 'Bearer 0612' },
+      headers: { ...auth() },
     }).then(() => setBlockedIps(prev => prev.filter(b => b.ip !== ip)));
   };
 
@@ -148,22 +146,16 @@ export default function Admin() {
   const chartData = useChartData(filteredViews, filteredEvents);
 
   useEffect(() => {
-    if (sessionStorage.getItem('adminAuth') === 'true') {
-      setAuthenticated(true);
-    }
-  }, []);
-
-  useEffect(() => {
     if (!authenticated) return;
     setLoading(true);
     Promise.all([
-      fetch(`${API_URL}/admin/analytics`, { headers: { Authorization: 'Bearer 0612' } }),
-      fetch(`${API_URL}/admin/contacts`, { headers: { Authorization: 'Bearer 0612' } }),
-      fetch(`${API_URL}/admin/blocked-ips`, { headers: { Authorization: 'Bearer 0612' } }),
+      fetch(`${API_URL}/admin/analytics`, { headers: { ...auth() } }),
+      fetch(`${API_URL}/admin/contacts`, { headers: { ...auth() } }),
+      fetch(`${API_URL}/admin/blocked-ips`, { headers: { ...auth() } }),
     ])
       .then(async ([analyticsRes, contactsRes, blockedRes]) => {
         if (analyticsRes.status === 401) {
-          sessionStorage.removeItem('adminAuth');
+          signOut();
           setAuthenticated(false);
           throw new Error('Session expired');
         }
@@ -179,29 +171,17 @@ export default function Admin() {
       .finally(() => setLoading(false));
   }, [authenticated]);
 
-  const handleLogin = (e) => {
-    e.preventDefault();
-    setError('');
-    if (password === ADMIN_PASSWORD) {
-      sessionStorage.setItem('adminAuth', 'true');
-      setAuthenticated(true);
-      setPassword('');
-    } else {
-      setError('Incorrect password');
-    }
-  };
-
   const handleLogout = () => {
-    sessionStorage.removeItem('adminAuth');
+    signOut();
     setAuthenticated(false);
   };
 
   const refreshData = () => {
     setLoading(true);
     Promise.all([
-      fetch(`${API_URL}/admin/analytics`, { headers: { Authorization: 'Bearer 0612' } }),
-      fetch(`${API_URL}/admin/contacts`, { headers: { Authorization: 'Bearer 0612' } }),
-      fetch(`${API_URL}/admin/blocked-ips`, { headers: { Authorization: 'Bearer 0612' } }),
+      fetch(`${API_URL}/admin/analytics`, { headers: { ...auth() } }),
+      fetch(`${API_URL}/admin/contacts`, { headers: { ...auth() } }),
+      fetch(`${API_URL}/admin/blocked-ips`, { headers: { ...auth() } }),
     ])
       .then(async ([analyticsRes, contactsRes, blockedRes]) => {
         const analyticsData = await analyticsRes.json();
@@ -215,32 +195,7 @@ export default function Admin() {
       .finally(() => setLoading(false));
   };
 
-  if (!authenticated) {
-    return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center px-4">
-        <form onSubmit={handleLogin} className="w-full max-w-sm bg-slate-800 rounded-2xl p-8 shadow-xl border border-slate-700">
-          <h1 className="text-2xl font-bold text-white mb-2">Admin Login</h1>
-          <p className="text-slate-400 text-sm mb-6">TowBotics analytics</p>
-          <label className="block text-slate-300 text-sm font-medium mb-2">Password</label>
-          <input
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full px-4 py-3 rounded-lg bg-slate-700 border border-slate-600 text-white placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
-            placeholder="Enter password"
-            autoFocus
-          />
-          {error && <p className="mt-2 text-red-400 text-sm">{error}</p>}
-          <button
-            type="submit"
-            className="mt-6 w-full py-3 bg-amber-500 hover:bg-amber-400 text-slate-900 font-semibold rounded-lg transition"
-          >
-            Log in
-          </button>
-        </form>
-      </div>
-    );
-  }
+  if (!authenticated) return <Login title="Admin Login" subtitle="TowBotics analytics" onDone={() => setAuthenticated(true)} />;
 
   const publicViews = pageViews.filter(v => !isInternalIp(v.ip) && !blockedIpSet.has(v.ip));
   const conversionRate = publicViews.length > 0
@@ -270,7 +225,7 @@ export default function Admin() {
                   if (!confirm('Delete all internal/test IP rows from analytics? Real visitor data will be kept.')) return;
                   fetch(`${API_URL}/admin/analytics/test-data`, {
                     method: 'DELETE',
-                    headers: { Authorization: 'Bearer 0612' },
+                    headers: { ...auth() },
                   })
                     .then(r => r.json())
                     .then(d => {
@@ -376,7 +331,7 @@ export default function Admin() {
                           onStatusChange={(id, status) => {
                             fetch(`${API_URL}/admin/contacts/${id}`, {
                               method: 'PATCH',
-                              headers: { 'Content-Type': 'application/json', Authorization: 'Bearer 0612' },
+                              headers: { 'Content-Type': 'application/json', ...auth() },
                               body: JSON.stringify({ status }),
                             }).then(() => {
                               setContacts((prev) => prev.map((x) => x.id === id ? { ...x, status } : x));
@@ -386,7 +341,7 @@ export default function Admin() {
                             if (!confirm('Delete this contact?')) return;
                             fetch(`${API_URL}/admin/contacts/${id}`, {
                               method: 'DELETE',
-                              headers: { Authorization: 'Bearer 0612' },
+                              headers: { ...auth() },
                             }).then(() => {
                               setContacts((prev) => prev.filter((x) => x.id !== id));
                             });

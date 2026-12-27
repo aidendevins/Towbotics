@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { pool } = require('../db');
+const access = require('../testing/access');
 const geoip = require('geoip-lite');
 
 const getClientInfo = (req) => {
@@ -48,13 +49,15 @@ router.post('/analytics/event', async (req, res) => {
   }
 });
 
-// Admin: get all analytics (password protected)
-router.get('/admin/analytics', async (req, res) => {
-  const auth = req.headers.authorization;
-  if (auth !== 'Bearer 0612') {
-    return res.status(401).json({ error: 'Unauthorized' });
-  }
+// One password for /admin and /testing, checked here: see testing/access.js
+router.post('/login', (req, res) => {
+  if (access.admit(req, res, 'ADMIN_PASSWORD')) res.json({ token: access.sign({ kind: 'page' }, access.PAGE_HOURS * 60) });
+});
+router.use('/admin', access.requirePage);
+router.use('/testing', require('../testing/routes').api);
 
+// Admin: get all analytics
+router.get('/admin/analytics', async (req, res) => {
   try {
     const viewsResult = await pool.query(
       'SELECT path, referrer, ip, user_agent AS "userAgent", country, city, timestamp FROM page_views ORDER BY timestamp DESC'
@@ -163,8 +166,6 @@ router.post('/reservation', async (req, res) => {
 
 // Admin: get blocked IPs
 router.get('/admin/blocked-ips', async (req, res) => {
-  const auth = req.headers.authorization;
-  if (auth !== 'Bearer 0612') return res.status(401).json({ error: 'Unauthorized' });
   try {
     const result = await pool.query('SELECT ip, note, created_at AS "createdAt" FROM blocked_ips ORDER BY created_at DESC');
     res.json({ blockedIps: result.rows });
@@ -175,8 +176,6 @@ router.get('/admin/blocked-ips', async (req, res) => {
 
 // Admin: block an IP
 router.post('/admin/blocked-ips', async (req, res) => {
-  const auth = req.headers.authorization;
-  if (auth !== 'Bearer 0612') return res.status(401).json({ error: 'Unauthorized' });
   const { ip, note = '' } = req.body;
   if (!ip) return res.status(400).json({ error: 'IP required' });
   try {
@@ -189,8 +188,6 @@ router.post('/admin/blocked-ips', async (req, res) => {
 
 // Admin: unblock an IP
 router.delete('/admin/blocked-ips/:ip', async (req, res) => {
-  const auth = req.headers.authorization;
-  if (auth !== 'Bearer 0612') return res.status(401).json({ error: 'Unauthorized' });
   const ip = decodeURIComponent(req.params.ip);
   try {
     await pool.query('DELETE FROM blocked_ips WHERE ip = $1', [ip]);
@@ -202,9 +199,6 @@ router.delete('/admin/blocked-ips/:ip', async (req, res) => {
 
 // Admin: clear internal/test data from analytics
 router.delete('/admin/analytics/test-data', async (req, res) => {
-  const auth = req.headers.authorization;
-  if (auth !== 'Bearer 0612') return res.status(401).json({ error: 'Unauthorized' });
-
   // Patterns matching Railway CGNAT, localhost, and private ranges
   const internalPatterns = [
     '::1', '127.%', '10.%', '192.168.%',
@@ -228,9 +222,6 @@ router.delete('/admin/analytics/test-data', async (req, res) => {
 
 // Admin: get all contacts
 router.get('/admin/contacts', async (req, res) => {
-  const auth = req.headers.authorization;
-  if (auth !== 'Bearer 0612') return res.status(401).json({ error: 'Unauthorized' });
-
   try {
     const result = await pool.query(
       'SELECT id, email, first_name AS "firstName", last_name AS "lastName", phone, status, timestamp FROM contacts ORDER BY timestamp DESC'
@@ -244,9 +235,6 @@ router.get('/admin/contacts', async (req, res) => {
 
 // Admin: update contact status
 router.patch('/admin/contacts/:id', async (req, res) => {
-  const auth = req.headers.authorization;
-  if (auth !== 'Bearer 0612') return res.status(401).json({ error: 'Unauthorized' });
-
   const { id } = req.params;
   const { status } = req.body;
   const allowed = ['new', 'emailed', 'complete', 'not_interested'];
@@ -263,9 +251,6 @@ router.patch('/admin/contacts/:id', async (req, res) => {
 
 // Admin: delete a contact
 router.delete('/admin/contacts/:id', async (req, res) => {
-  const auth = req.headers.authorization;
-  if (auth !== 'Bearer 0612') return res.status(401).json({ error: 'Unauthorized' });
-
   const { id } = req.params;
   try {
     await pool.query('DELETE FROM contacts WHERE id = $1', [id]);

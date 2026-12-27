@@ -1,0 +1,54 @@
+// /api/testing/… for the page, and /robot/<token>/… for the robot's own pages inside it.
+const express = require('express');
+const access = require('./access');
+const logs = require('./logs');
+const robot = require('./robot');
+
+const LOCKED = 'Control is locked. Join the Wi-Fi of the robot, or enter the control password on this page.';
+const ALWAYS = /^\/api\/(disarm-all|session\/[\w-]+\/disarm)$/;  // stopping needs no permission
+const saysStop = (req) => /^\/api\/chats\/[\w-]+\/message$/.test(req.path) && /^\s*(please )?stop( now)?[\s.!]*$/i.test(String(req.body?.text ?? ''));
+
+const api = express.Router();
+api.use(access.requirePage);
+const unlocked = (req) => access.read(req.headers['x-control'], 'control');
+
+api.get('/state', (req, res) => {
+  const wifi = robot.sameWifi(req), control = unlocked(req);
+  res.json({ online: robot.online(), since: robot.since(), driving: robot.driving(), wifi, control: wifi || Boolean(control), until: control?.until ?? null });
+});
+api.post('/unlock', (req, res) => {
+  if (access.admit(req, res, 'CONTROL_PASSWORD')) res.json({ control: access.sign({ kind: 'control' }, access.CONTROL_MINUTES) });
+});
+// The address of the robot's pages for this visitor. A frame can't send headers, so the permission is part of the address.
+api.post('/frame', (req, res) => {
+  res.json({ path: `/robot/${access.sign({ kind: 'frame', control: unlocked(req)?.until ?? 0 }, access.PAGE_HOURS * 60)}/` });
+});
+// STOP of the Manual control tab: ends the driving, disarms every chat. Needs no permission to control.
+api.post('/stop', (req, res) => {
+  robot.halt();
+  robot.pass({ method: 'POST', headers: {}, body: {} }, res, '/api/disarm-all', []);
+});
+api.get('/logs', async (req, res, next) => { try { res.json({ logs: await logs.list() }); } catch (error) { next(error); } });
+api.get('/logs/:name', async (req, res, next) => {
+  try {
+    const text = await logs.one(req.params.name);
+    if (text === null) res.status(404).json({ error: 'No such log' }); else res.json({ text });
+  } catch (error) { next(error); }
+});
+
+function frame(origins) {
+  const router = express.Router();
+  router.use(express.json({ limit: '1mb' }));
+  router.use('/:token', (req, res) => {
+    const pass = access.read(req.params.token, 'frame');
+    if (!pass) return res.status(401).json({ error: 'Signed out. Reload the page and sign in again.' });
+    if (req.method === 'POST') {
+      if (!req.is('application/json')) return res.status(415).json({ error: 'JSON only' });
+      if (!ALWAYS.test(req.path) && !saysStop(req) && !robot.sameWifi(req) && !(pass.control > Date.now())) return res.status(403).json({ error: LOCKED });
+    } else if (req.method !== 'GET') return res.status(405).json({ error: 'Not allowed' });
+    robot.pass(req, res, req.url, origins);
+  });
+  return router;
+}
+
+module.exports = { api, frame };

@@ -29,6 +29,9 @@ frontendUrls.forEach((url) => {
 
 console.log('✅ Allowed CORS origins:', [...allowedOrigins]);
 
+// The robot's own pages, shown in a frame on /testing. Before cors(): they only talk to themselves.
+app.use('/robot', require('./testing/routes').frame(allowedOrigins));
+
 app.use(cors({
   origin: (origin, callback) => {
     // Allow requests with no origin (health checks, Postman, server-side)
@@ -76,7 +79,7 @@ app.use((req, res) => {
 });
 
 // Start server
-app.listen(PORT, async () => {
+const server = app.listen(PORT, async () => {
   console.log(`🚀 Server running on port ${PORT}`);
   console.log(`📍 Environment: ${process.env.NODE_ENV || 'development'}`);
   console.log(`🌐 Health check: http://localhost:${PORT}/health`);
@@ -87,4 +90,6 @@ app.listen(PORT, async () => {
   if (process.env.DATABASE_URL) await initDB();
 });
 
-module.exports = app;
+require('./testing/robot').attach(server, allowedOrigins);
+
+module.exports = { app, server };
