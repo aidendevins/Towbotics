@@ -32,10 +32,31 @@ async function save(name, body) {
     ON CONFLICT (name) DO UPDATE SET body = $2, hash = $3, updated = NOW()`, [name, body, hash(body)]);
 }
 
+/** The figures of a report, from the lines that services/reports.py writes. Quotes of people start with > and don't count. */
+function figures(body) {
+  const lines = body.split('\n'), about = lines.find((line) => !/^[#>]/.test(line) && / asks?\b/.test(line) && line.includes(' · ')) || '';
+  const number = (pattern) => Number(about.match(pattern)?.[1] ?? 0);
+  let stops = 0;
+  for (const line of lines) {
+    const found = line.match(/^- Stopped or refused(?: (\d+) times)?:/);
+    if (found) stops += Number(found[1] ?? 1);
+  }
+  return { asks: number(/(\d+) asks?\b/), moves: number(/(\d+) moves/), metres: number(/([\d.]+) m driven/), stops };
+}
+
+const known = new Map();  // name -> {hash, figures}, so that a report is only read when it has changed
 async function list() {
-  if (!stored()) return [...memory.values()].map(({ name, updated }) => ({ name, updated })).sort((a, b) => (a.name < b.name ? 1 : -1));
-  await table();
-  return (await pool.query('SELECT name, updated FROM testing_logs ORDER BY name DESC')).rows;
+  let rows = [...memory.values()].sort((a, b) => (a.name < b.name ? 1 : -1));
+  if (stored()) {
+    await table();
+    rows = (await pool.query('SELECT name, hash, updated FROM testing_logs ORDER BY name DESC')).rows;
+    const fresh = rows.filter((row) => known.get(row.name)?.hash !== row.hash).map((row) => row.name);
+    if (fresh.length) {
+      const { rows: bodies } = await pool.query('SELECT name, hash, body FROM testing_logs WHERE name = ANY($1)', [fresh]);
+      for (const row of bodies) known.set(row.name, { hash: row.hash, figures: figures(row.body) });
+    }
+  }
+  return rows.map(({ name, updated, body }) => ({ name, updated, ...(body === undefined ? known.get(name)?.figures : figures(body)) }));
 }
 
 async function one(name) {
@@ -44,4 +65,4 @@ async function one(name) {
   return (await pool.query('SELECT body FROM testing_logs WHERE name = $1', [name])).rows[0]?.body ?? null;
 }
 
-module.exports = { missing, save, list, one };
+module.exports = { figures, missing, save, list, one };

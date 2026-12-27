@@ -4,7 +4,18 @@ import './index.css';
 
 const SERVER = API_URL.replace(/\/api\/?$/, '');
 const CONTROL = 'towbotic.control';
-const TABS = [['live', 'Live'], ['manual', 'Manual control'], ['logs', 'Logs']];
+const TABS = [
+  ['overview', 'Overview', 'M3 12l9-9 9 9M5 10v10h5v-6h4v6h5V10'],
+  ['live', 'Live', 'M15 10l5-3v10l-5-3M4 6h9a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2z'],
+  ['manual', 'Manual control', 'M12 3v18M3 12h18M12 3L9 6M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3'],
+  ['logs', 'Logs', 'M7 3h7l5 5v11a2 2 0 01-2 2H7a2 2 0 01-2-2V5a2 2 0 012-2zM14 3v5h5M9 13h6M9 17h6'],
+];
+const LINE = 'border-slate-200 dark:border-slate-800';
+const CARD = `rounded-xl border ${LINE} bg-white dark:bg-slate-900 shadow-sm`;
+const SOFT = 'text-slate-500 dark:text-slate-400';
+const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600';
+const PRIMARY = `rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold px-3.5 py-2.5 shadow-sm disabled:opacity-40 disabled:hover:bg-blue-600 ${FOCUS}`;
+const PLAIN = `rounded-lg border ${LINE} bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold px-3.5 py-2.5 shadow-sm ${FOCUS}`;
 const controlToken = () => sessionStorage.getItem(CONTROL) || '';
 
 async function ask(path, method = 'GET', patience = 15000) {
@@ -14,18 +25,38 @@ async function ask(path, method = 'GET', patience = 15000) {
   return value;
 }
 
+const Icon = ({ path, className = 'w-5 h-5' }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`${className} flex-none`}><path d={path} /></svg>
+);
+
+const TONES = {
+  good: ['bg-emerald-50 text-emerald-700 ring-emerald-600/20 dark:bg-emerald-400/10 dark:text-emerald-300 dark:ring-emerald-400/20', 'bg-emerald-500'],
+  warn: ['bg-amber-50 text-amber-800 ring-amber-600/20 dark:bg-amber-400/10 dark:text-amber-300 dark:ring-amber-400/20', 'bg-amber-500'],
+  calm: ['bg-slate-100 text-slate-600 ring-slate-500/20 dark:bg-slate-400/10 dark:text-slate-300 dark:ring-slate-400/20', 'bg-slate-400'],
+};
+const Badge = ({ tone, children }) => (
+  <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset whitespace-nowrap ${TONES[tone][0]}`}>
+    <span className={`w-1.5 h-1.5 rounded-full ${TONES[tone][1]}`} />{children}
+  </span>
+);
+
 export default function Testing() {
   const [inside, setInside] = useState(signedIn);
-  const [tab, setTab] = useState(() => (TABS.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'live'));
+  const [tab, setTab] = useState(() => (TABS.some(([id]) => id === location.hash.slice(1)) ? location.hash.slice(1) : 'overview'));
   const [state, setState] = useState(null);
   const [frame, setFrame] = useState('');
   const [problem, setProblem] = useState('');
+  const [logs, setLogs] = useState(null);
+  const [logsProblem, setLogsProblem] = useState('');
+  const [open, setOpen] = useState(null);
 
   const leave = useCallback(() => {
     signOut();
     sessionStorage.removeItem(CONTROL);
     setFrame('');
     setState(null);
+    setLogs(null);
+    setOpen(null);
     setInside(false);
   }, []);
 
@@ -34,73 +65,104 @@ export default function Testing() {
       setState(await ask('/state'));
       setProblem('');
     } catch (error) {
-      if (error.status === 401) leave(); else setProblem('The website’s server does not answer.');
+      if (error.status === 401) leave(); else setProblem('Website server not answering');
     }
   }, [leave]);
   // The robot's pages get a new address when the permission changes, because it is part of the address.
   const openFrame = useCallback(() => ask('/frame', 'POST').then(({ path }) => setFrame(SERVER + path)).catch(() => {}), []);
 
-  useEffect(() => { document.title = 'Towbot testing'; }, []);
+  useEffect(() => { document.title = 'Towbot console'; }, []);
   useEffect(() => {
     if (!inside) return undefined;
+    const readLogs = () => ask('/logs').then((value) => { setLogs(value.logs); setLogsProblem(''); }).catch((e) => setLogsProblem(e.message));
     openFrame();
     look();
-    const timer = setInterval(look, 5000);
-    return () => clearInterval(timer);
+    readLogs();
+    const timers = [setInterval(look, 5000), setInterval(readLogs, 30000)];
+    return () => timers.forEach(clearInterval);
   }, [inside, look, openFrame]);
 
-  if (!inside) return <Login title="Towbot testing" subtitle="The same password as /admin" onDone={() => setInside(true)} />;
+  if (!inside) return <Login title="Towbot console" subtitle="The same password as /admin" onDone={() => setInside(true)} />;
 
   const choose = (id) => { setTab(id); history.replaceState(null, '', `#${id}`); };
+  const show = async (name) => {
+    choose('logs');
+    try { setOpen({ name, text: (await ask(`/logs/${encodeURIComponent(name)}`)).text }); setLogsProblem(''); } catch (e) { setLogsProblem(e.message); }
+  };
   const unlocked = () => { look(); openFrame(); };
+  const small = tab === 'live';  // the robot's page has a list of its own at the left
+  const offline = state && !state.online;
   return (
-    <div className="h-[100dvh] flex flex-col bg-slate-950 text-white">
-      <header className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-2 border-b border-slate-800 bg-slate-900">
-        <h1 className="font-bold">Towbot</h1>
-        <nav className="flex gap-1" aria-label="Sections">
-          {TABS.map(([id, name]) => (
-            <button key={id} type="button" onClick={() => choose(id)} aria-current={tab === id ? 'page' : undefined}
-              className={`px-3 py-1.5 rounded-lg text-sm font-medium ${tab === id ? 'bg-amber-500 text-slate-900' : 'text-slate-300 hover:bg-slate-800'}`}>{name}</button>
+    <div className="h-[100dvh] flex flex-col lg:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 antialiased">
+      <aside className={`flex-none flex lg:flex-col items-center lg:items-stretch gap-1 border-b lg:border-b-0 lg:border-r ${LINE} bg-white dark:bg-slate-900 px-2 lg:px-3 lg:py-4 overflow-x-auto ${small ? 'lg:w-16' : 'lg:w-60'}`}>
+        <div className="hidden lg:flex items-center gap-2.5 px-2 pb-5">
+          <span className="w-7 h-7 flex-none rounded-lg bg-blue-600 text-white grid place-items-center text-sm font-bold">T</span>
+          {!small && <span className="font-semibold">Towbot console</span>}
+        </div>
+        <nav className="flex lg:flex-col gap-1 w-full py-1.5 lg:py-0" aria-label="Sections">
+          {TABS.map(([id, name, path]) => (
+            <button key={id} type="button" onClick={() => choose(id)} aria-current={tab === id ? 'page' : undefined} aria-label={name} title={small ? name : undefined}
+              className={`flex-1 lg:flex-none flex flex-col lg:flex-row items-center lg:gap-3 gap-0.5 rounded-lg px-2 lg:px-2.5 py-1.5 lg:py-2 text-[11px] lg:text-sm font-medium whitespace-nowrap ${FOCUS} ${tab === id
+                ? 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>
+              <Icon path={path} /><span className={small ? 'lg:hidden' : ''}>{name}</span>
+            </button>
           ))}
         </nav>
-        <p className="ml-auto text-sm text-slate-300" role="status">
-          <span className={`inline-block w-2 h-2 rounded-full mr-2 ${state?.online ? 'bg-emerald-400' : 'bg-slate-500'}`} />
-          {problem || (!state ? 'Connecting…' : state.online ? 'Towbot is connected' : 'Towbot is offline')}
-        </p>
-        <button type="button" onClick={leave} className="text-sm text-slate-400 hover:text-white">Log out</button>
-      </header>
-      {tab !== 'logs' && state?.online && <Permission state={state} onUnlocked={unlocked} onLock={() => { sessionStorage.removeItem(CONTROL); unlocked(); }} />}
-      <main className="flex-1 min-h-0">
-        {/* Kept while another tab is open, so the chat stays where it was */}
-        <div className={`h-full ${tab === 'live' ? '' : 'hidden'}`}>
-          {state && !state.online ? <Offline /> : frame && state && <iframe key={frame} title="Towbot" src={frame} className="w-full h-full border-0" />}
+        <div className={`hidden lg:flex flex-col gap-1 mt-auto pt-4 border-t ${LINE} text-sm`}>
+          {[['Website analytics', 'M4 20V10M10 20V4M16 20v-7M21 20H3', () => { location.href = '/admin'; }], ['Log out', 'M15 12H4M8 8l-4 4 4 4M12 4h6a2 2 0 012 2v12a2 2 0 01-2 2h-6', leave]].map(([name, path, act]) => (
+            <button key={name} type="button" onClick={act} aria-label={name} title={small ? name : undefined}
+              className={`flex items-center gap-3 rounded-lg px-2.5 py-2 text-left ${SOFT} hover:bg-slate-100 dark:hover:bg-slate-800 ${FOCUS}`}><Icon path={path} />{!small && name}</button>
+          ))}
         </div>
-        {tab === 'manual' && (state && !state.online ? <Offline /> : state && frame && <Manual allowed={state.control} frame={frame} />)}
-        {tab === 'logs' && <Logs />}
-      </main>
+      </aside>
+
+      <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+        <header className={`flex-none flex flex-wrap items-center gap-x-3 gap-y-2 px-4 sm:px-6 py-3 border-b ${LINE} bg-white dark:bg-slate-900`}>
+          <h1 className="text-lg font-semibold mr-auto">{TABS.find(([id]) => id === tab)[1]}</h1>
+          <span role="status" className="flex flex-wrap gap-2">
+            {problem ? <Badge tone="warn">{problem}</Badge> : <Badge tone={state?.online ? 'good' : 'calm'}>{!state ? 'Connecting…' : state.online ? 'Towbot online' : 'Towbot offline'}</Badge>}
+            {state?.online && <Badge tone={state.wifi ? 'good' : state.control ? 'warn' : 'calm'}>{state.wifi ? 'Control: on its Wi-Fi' : state.control ? `Control until ${clock(state.until)}` : 'Watch only'}</Badge>}
+          </span>
+          <button type="button" onClick={leave} className={`lg:hidden text-sm ${SOFT}`}>Log out</button>
+        </header>
+        {(tab === 'live' || tab === 'manual') && state?.online && !state.wifi && <Permission state={state} onUnlocked={unlocked} onLock={() => { sessionStorage.removeItem(CONTROL); unlocked(); }} />}
+        <main className="flex-1 min-h-0">
+          {tab === 'overview' && <Overview state={state} logs={logs} problem={logsProblem} go={choose} show={show} />}
+          {/* Kept while another tab is open, so the chat stays where it was */}
+          <div className={`h-full ${tab === 'live' ? '' : 'hidden'}`}>
+            {offline ? <Offline go={choose} /> : frame && state && <iframe key={frame} title="Towbot" src={frame} className="block w-full h-full border-0" />}
+          </div>
+          {tab === 'manual' && (offline ? <Offline go={choose} /> : state && frame && <Manual allowed={state.control} frame={frame} />)}
+          {tab === 'logs' && <Logs logs={logs} problem={logsProblem} open={open} show={show} close={() => setOpen(null)} />}
+        </main>
+      </div>
     </div>
   );
 }
 
-const Offline = () => (
-  <div className="h-full flex items-center justify-center p-6 text-center text-slate-300">
-    <p>Towbot is off or has no internet.<br />This page connects by itself when it is back. Its logs are in the Logs tab.</p>
+const Offline = ({ go }) => (
+  <div className="h-full grid place-items-center p-6 text-center">
+    <div className="max-w-sm">
+      <h2 className="font-semibold">Towbot is offline</h2>
+      <p className={`mt-1 mb-5 text-sm ${SOFT}`}>It is off or has no internet. This page connects by itself when it is back.</p>
+      <button type="button" onClick={() => go('logs')} className={PLAIN}>Read the logs</button>
+    </div>
   </div>
 );
 
 function Permission({ state, onUnlocked, onLock }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
-  if (state.wifi) return <p className="px-4 py-1.5 text-sm bg-slate-900 text-emerald-300">You are on Towbot’s Wi-Fi, so you can control it.</p>;
+  const bar = `flex-none flex flex-wrap items-center gap-x-3 gap-y-2 px-4 sm:px-6 py-2 text-sm border-b ${LINE}`;
   if (state.control) {
     return (
-      <p className="px-4 py-1.5 text-sm bg-slate-900 text-amber-300">
-        Control is unlocked until {new Date(state.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}. Make sure somebody is beside Towbot.
-        <button type="button" onClick={onLock} className="ml-3 underline">Lock</button>
+      <p className={`${bar} bg-amber-50 text-amber-900 dark:bg-amber-400/10 dark:text-amber-200`}>
+        You are away from Towbot’s Wi-Fi. Make sure somebody is beside it.
+        <button type="button" onClick={onLock} className="font-semibold underline">Lock control</button>
       </p>
     );
   }
-  if (!state.unlockable) return <p className="px-4 py-1.5 text-sm bg-slate-900 text-slate-300">You are not on Towbot’s Wi-Fi, so you can only watch and press STOP.</p>;
+  if (!state.unlockable) return <p className={`${bar} ${SOFT}`}>You are not on Towbot’s Wi-Fi, so you can only watch and press STOP.</p>;
   const unlock = async (event) => {
     event.preventDefault();
     setError('');
@@ -112,13 +174,86 @@ function Permission({ state, onUnlocked, onLock }) {
     } catch (problem) { setError(problem.message); }
   };
   return (
-    <form onSubmit={unlock} className="flex flex-wrap items-center gap-2 px-4 py-2 text-sm bg-slate-900 text-slate-300">
-      <label htmlFor="control">You are not on Towbot’s Wi-Fi. You can watch. To control it, enter the control password:</label>
+    <form onSubmit={unlock} className={bar}>
+      <label htmlFor="control" className={SOFT}>You are not on Towbot’s Wi-Fi, so you can only watch. Control password:</label>
       <input id="control" type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)}
-        className="px-3 py-1.5 rounded-lg bg-slate-700 border border-slate-600 text-white" />
-      <button type="submit" className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-900 font-semibold">Unlock</button>
-      {error && <span role="alert" className="text-red-400">{error}</span>}
+        className={`px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 ${FOCUS}`} />
+      <button type="submit" className={PRIMARY}>Unlock</button>
+      {error && <span role="alert" className="text-red-600 dark:text-red-400">{error}</span>}
     </form>
+  );
+}
+
+const clock = (time) => new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const many = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+const nameOf = (file) => file.slice(16).replace(/ \(\w+\)\.md$/, '');
+const dayOf = (file) => new Date(`${file.slice(0, 10)}T${file.slice(11, 13)}:${file.slice(13, 15)}`)
+  .toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+
+function Overview({ state, logs, problem, go, show }) {
+  const sum = (key) => (logs || []).reduce((total, log) => total + (log[key] || 0), 0);
+  const tiles = [
+    ['Chats', logs && logs.length.toLocaleString(), logs && many(sum('asks'), 'request')],
+    ['Distance driven', logs && `${sum('metres').toFixed(1)} m`, logs && many(sum('moves'), 'move')],
+    ['Guard stops', logs && sum('stops').toLocaleString(), 'Moves stopped or refused'],
+    ['Connection', state && (state.online ? 'Online' : 'Offline'), state?.online ? `Since ${new Date(state.since).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'Connects by itself'],
+  ];
+  const recent = (logs || []).slice(0, 8), longest = Math.max(...recent.map((log) => log.metres || 0), 0.1);
+  return (
+    <div className="h-full overflow-auto">
+      <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
+        <dl className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+          {tiles.map(([name, value, note]) => (
+            <div key={name} className={`${CARD} p-4 sm:p-5`}>
+              <dt className={`text-sm font-medium ${SOFT}`}>{name}</dt>
+              <dd className="mt-2 text-2xl sm:text-3xl font-semibold tracking-tight">{value ?? '–'}</dd>
+              <dd className={`mt-1 text-sm ${SOFT}`}>{note || ' '}</dd>
+            </div>
+          ))}
+        </dl>
+        <section className={CARD} aria-labelledby="recent">
+          <div className={`flex flex-wrap items-center gap-3 px-4 sm:px-5 py-4 border-b ${LINE}`}>
+            <div className="mr-auto">
+              <h2 id="recent" className="font-semibold">Recent chats</h2>
+              <p className={`text-sm ${SOFT}`}>What Towbot was asked and how far it drove</p>
+            </div>
+            <button type="button" onClick={() => go('live')} className={PRIMARY}>Open live view</button>
+          </div>
+          {problem && <p role="alert" className="px-5 py-3 text-sm text-red-600 dark:text-red-400">{problem}</p>}
+          {logs?.length === 0 ? <p className={`p-8 text-center text-sm ${SOFT}`}>No chats yet. One appears here shortly after it goes quiet.</p> : (
+            <table className="w-full text-sm text-left">
+              <thead className={`text-xs ${SOFT}`}>
+                <tr className={`border-b ${LINE}`}>
+                  <th className="font-medium px-4 sm:px-5 py-3">Chat</th>
+                  <th className="font-medium px-3 py-3 text-right hidden md:table-cell">Requests</th>
+                  <th className="font-medium px-3 py-3 text-right hidden md:table-cell">Moves</th>
+                  <th className="font-medium px-3 py-3 text-right hidden md:table-cell">Guard stops</th>
+                  <th className="font-medium px-4 sm:px-5 py-3 w-28 sm:w-64">Distance</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {recent.map((log) => (
+                  <tr key={log.name} className="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td className="px-4 sm:px-5 py-3">
+                      <button type="button" onClick={() => show(log.name)} className={`text-left font-medium hover:text-blue-600 dark:hover:text-blue-400 ${FOCUS}`}>{nameOf(log.name)}</button>
+                      <span className={`block ${SOFT}`}>{dayOf(log.name)}</span>
+                    </td>
+                    {['asks', 'moves', 'stops'].map((key) => <td key={key} className="px-3 py-3 text-right tabular-nums hidden md:table-cell">{log[key]}</td>)}
+                    <td className="px-4 sm:px-5 py-3">
+                      <span className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3">
+                        <span className="sm:order-2 sm:w-14 sm:text-right tabular-nums">{(log.metres || 0).toFixed(1)} m</span>
+                        <span className="flex-1 h-2"><span className="block h-2 rounded-r bg-blue-600 dark:bg-blue-500" style={{ width: `${(log.metres || 0) / longest * 100}%` }} /></span>
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </section>
+      </div>
+    </div>
   );
 }
 
@@ -214,118 +349,125 @@ function Manual({ allowed, frame }) {
   }, [on, hold, finish]);
   useEffect(() => () => { const { socket } = now.current; now.current.socket = null; socket?.close(); }, []);
 
-  const pad = (way, sign, name, place) => (
+  const pad = (way, turn, name, place) => (
     <button type="button" disabled={!on} aria-label={name} style={{ gridArea: place, touchAction: 'none' }}
       onPointerDown={(e) => { e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId); hold(way, true); }}
       onPointerUp={() => hold(way, false)} onPointerCancel={() => hold(way, false)} onLostPointerCapture={() => hold(way, false)}
       onContextMenu={(e) => e.preventDefault()}
-      className={`w-20 h-20 rounded-2xl text-3xl select-none disabled:opacity-30 ${held.includes(way) ? 'bg-amber-400 text-slate-900' : 'bg-slate-700'}`}>{sign}</button>
+      className={`w-20 h-20 grid place-items-center rounded-xl border select-none disabled:opacity-40 ${FOCUS} ${held.includes(way)
+        ? 'bg-blue-600 border-blue-600 text-white' : `${LINE} bg-slate-50 dark:bg-slate-800 enabled:hover:bg-slate-100 dark:enabled:hover:bg-slate-700`}`}>
+      <span style={{ transform: `rotate(${turn}deg)` }}><Icon path="M12 19V5M5 12l7-7 7 7" className="w-7 h-7" /></span>
+    </button>
   );
 
   return (
-    <div className="h-full overflow-auto p-4 grid gap-6 lg:grid-cols-[1fr_20rem] content-start">
-      {/* Not clickable: a click into the frame would take the arrow keys away */}
-      <iframe title="Camera and LiDAR" src={`${frame}watch`} tabIndex={-1} className="w-full aspect-[7/4] max-h-[75vh] border-0 pointer-events-none" />
-      <section className="space-y-4" aria-label="Manual control">
-        <button type="button" onPointerDown={(e) => { if (!e.button) stop(); }} onClick={(e) => { if (!e.detail) stop(); }}
-          className="sticky top-0 z-10 w-full py-4 rounded-2xl bg-red-600 hover:bg-red-500 text-2xl font-black tracking-wide">STOP</button>
-        {alarm && <p role="alert" className="p-3 rounded-lg bg-red-900 font-semibold">{alarm}</p>}
-        <p className="p-3 rounded-lg bg-amber-950 text-amber-200 text-sm">
-          There is no collision guard here. Towbot drives into whatever is in the way, and the picture is a little late.
-        </p>
-        {on ? (
-          <button type="button" onClick={() => finish('Manual control is off.')} className="w-full py-3 rounded-lg bg-slate-700 font-semibold">End manual control</button>
-        ) : (
-          <>
-            <label className="flex gap-2 text-sm">
-              <input type="checkbox" checked={safe} onChange={(e) => setSafe(e.target.checked)} />
-              Somebody is beside Towbot and can reach its power switch
+    <div className="h-full overflow-auto">
+      <div className="max-w-7xl mx-auto p-4 sm:p-6 grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] items-start">
+        <section className={`${CARD} overflow-hidden`} aria-labelledby="seen">
+          <h2 id="seen" className={`px-4 sm:px-5 py-3.5 font-semibold border-b ${LINE}`}>Camera and LiDAR</h2>
+          {/* Not clickable: a click into the frame would take the arrow keys away */}
+          <div className="bg-[#020617] p-3"><iframe title="Camera and LiDAR" src={`${frame}watch`} tabIndex={-1} className="block w-full aspect-[2/1] border-0 pointer-events-none" /></div>
+        </section>
+        <section className={CARD} aria-label="Manual control">
+          <div className="sticky top-0 z-10 p-4 sm:p-5 pb-3 sm:pb-3 rounded-t-xl bg-white dark:bg-slate-900">
+            <button type="button" onPointerDown={(e) => { if (!e.button) stop(); }} onClick={(e) => { if (!e.detail) stop(); }}
+              className="w-full py-4 rounded-xl bg-red-600 hover:bg-red-500 text-white text-2xl font-bold shadow-sm focus-visible:outline focus-visible:outline-4 focus-visible:outline-offset-2 focus-visible:outline-red-600">STOP</button>
+          </div>
+          <div className="p-4 sm:p-5 pt-1 sm:pt-1 space-y-4">
+            {alarm && <p role="alert" className="p-3 rounded-lg bg-red-600 text-white font-semibold">{alarm}</p>}
+            <p className="p-3 rounded-lg text-sm bg-amber-50 text-amber-900 ring-1 ring-inset ring-amber-600/20 dark:bg-amber-400/10 dark:text-amber-200">
+              <strong className="font-semibold">No collision guard here.</strong> Towbot drives into whatever is in the way, and the picture is a little late.
+            </p>
+            {on ? (
+              <button type="button" onClick={() => finish('Manual control is off.')} className={`w-full ${PLAIN}`}>End manual control</button>
+            ) : (
+              <>
+                <label className="flex gap-2.5 text-sm">
+                  <input type="checkbox" checked={safe} onChange={(e) => setSafe(e.target.checked)} className="mt-0.5 w-4 h-4 flex-none accent-blue-600" />
+                  Somebody is beside Towbot and can reach its power switch
+                </label>
+                <button type="button" disabled={!allowed || !safe || starting} onClick={begin} className={`w-full ${PRIMARY}`}>{starting ? 'Starting…' : 'Take control'}</button>
+                {!allowed && <p className={`text-sm ${SOFT}`}>Control is locked. See the line at the top.</p>}
+              </>
+            )}
+            {note && !on && <p role="status" className={`text-sm ${SOFT}`}>{note}</p>}
+            <div className="grid gap-2 justify-center" style={{ gridTemplateAreas: "'. up .' 'left . right' '. down .'" }}>
+              {pad('up', 0, 'Forward', 'up')}{pad('left', -90, 'Turn left', 'left')}
+              {pad('right', 90, 'Turn right', 'right')}{pad('down', 180, 'Backward', 'down')}
+            </div>
+            <label className="block text-sm font-medium">
+              <span className="flex justify-between">Speed <span className="tabular-nums">{speed}%</span></span>
+              <input type="range" min="50" max="100" step="5" value={speed} className="mt-2 w-full accent-blue-600"
+                onKeyDown={(e) => { if (e.key in KEYS) e.preventDefault(); }}
+                onChange={(e) => { now.current.speed = Number(e.target.value); setSpeed(now.current.speed); }} />
             </label>
-            <button type="button" disabled={!allowed || !safe || starting} onClick={begin}
-              className="w-full py-3 rounded-lg bg-amber-500 text-slate-900 font-semibold disabled:opacity-40">{starting ? 'Starting…' : 'Take control'}</button>
-            {!allowed && <p className="text-sm text-slate-400">Control is locked. See the line at the top.</p>}
-          </>
-        )}
-        {note && !on && <p role="status" className="text-sm text-slate-300">{note}</p>}
-        <div className="grid gap-2 justify-center" style={{ gridTemplateAreas: "'. up .' 'left . right' '. down .'" }}>
-          {pad('up', '▲', 'Forward', 'up')}{pad('left', '◀', 'Turn left', 'left')}
-          {pad('right', '▶', 'Turn right', 'right')}{pad('down', '▼', 'Backward', 'down')}
-        </div>
-        <label className="block text-sm">
-          Speed: {speed}%
-          <input type="range" min="50" max="100" step="5" value={speed} className="w-full"
-            onKeyDown={(e) => { if (e.key in KEYS) e.preventDefault(); }}
-            onChange={(e) => { now.current.speed = Number(e.target.value); setSpeed(now.current.speed); }} />
-        </label>
-        <p className="text-sm text-slate-400">Hold an arrow, on the screen or on the keyboard. Let go to stop. Escape ends it.</p>
-      </section>
+            <p className={`text-sm ${SOFT}`}>Hold an arrow, on the screen or on the keyboard. Let go to stop. Escape ends it.</p>
+          </div>
+        </section>
+      </div>
     </div>
   );
 }
 
-const nameOf = (file) => file.slice(16).replace(/ \(\w+\)\.md$/, '');
-const dayOf = (file) => new Date(`${file.slice(0, 10)}T${file.slice(11, 13)}:${file.slice(13, 15)}`)
-  .toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
-
-function Logs() {
-  const [logs, setLogs] = useState(null);
-  const [open, setOpen] = useState(null);
-  const [error, setError] = useState('');
-  useEffect(() => {
-    const load = () => ask('/logs').then((value) => { setLogs(value.logs); setError(''); }).catch((e) => setError(e.message));
-    load();
-    const timer = setInterval(load, 30000);
-    return () => clearInterval(timer);
-  }, []);
-  const show = async (name) => {
-    try { setOpen({ name, text: (await ask(`/logs/${encodeURIComponent(name)}`)).text }); setError(''); } catch (e) { setError(e.message); }
-  };
+function Logs({ logs, problem, open, show, close }) {
+  const [words, setWords] = useState('');
+  const found = logs?.filter(({ name }) => `${nameOf(name)} ${dayOf(name)}`.toLowerCase().includes(words.trim().toLowerCase()));
+  const about = open && logs?.find(({ name }) => name === open.name);
   const download = () => {
     const link = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([open.text], { type: 'text/markdown' })), download: open.name });
     link.click();
     URL.revokeObjectURL(link.href);
   };
   return (
-    <div className="h-full grid md:grid-cols-[20rem_1fr] min-h-0">
-      <nav className={`overflow-auto border-r border-slate-800 p-3 ${open ? 'hidden md:block' : ''}`} aria-label="Logs">
-        {error && <p role="alert" className="p-2 text-red-400 text-sm">{error}</p>}
-        {!logs && !error && <p className="p-2 text-slate-400 text-sm">Loading…</p>}
-        {logs?.length === 0 && <p className="p-2 text-slate-400 text-sm">No logs yet. One appears here shortly after a chat goes quiet.</p>}
-        {logs?.map(({ name }) => (
-          <button key={name} type="button" onClick={() => show(name)} aria-current={open?.name === name || undefined}
-            className={`block w-full text-left px-3 py-2 rounded-lg ${open?.name === name ? 'bg-slate-700' : 'hover:bg-slate-800'}`}>
-            <span className="block font-medium">{nameOf(name)}</span><span className="text-sm text-slate-400">{dayOf(name)}</span>
-          </button>
-        ))}
+    <div className="h-full grid grid-rows-1 md:grid-cols-[20rem_minmax(0,1fr)]">
+      <nav className={`min-h-0 flex-col border-r ${LINE} bg-white dark:bg-slate-900 ${open ? 'hidden md:flex' : 'flex'}`} aria-label="Logs">
+        <div className={`p-3 border-b ${LINE}`}>
+          <input id="search" type="search" placeholder="Search by title or date" aria-label="Search logs" value={words} onChange={(e) => setWords(e.target.value)}
+            className={`w-full px-3 py-2 text-base md:text-sm rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 ${FOCUS}`} />
+        </div>
+        <div className="flex-1 overflow-auto divide-y divide-slate-100 dark:divide-slate-800">
+          {problem && <p role="alert" className="p-4 text-red-600 dark:text-red-400 text-sm">{problem}</p>}
+          {!logs && !problem && <p className={`p-4 text-sm ${SOFT}`}>Loading…</p>}
+          {found?.length === 0 && <p className={`p-4 text-sm ${SOFT}`}>{logs.length ? 'No log matches.' : 'No logs yet. One appears here shortly after a chat goes quiet.'}</p>}
+          {found?.map((log) => (
+            <button key={log.name} type="button" onClick={() => show(log.name)} aria-current={open?.name === log.name || undefined}
+              className={`block w-full text-left px-4 py-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 ${open?.name === log.name ? 'bg-blue-50 dark:bg-blue-500/15' : 'hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
+              <span className="block font-medium">{nameOf(log.name)}</span>
+              <span className={`block mt-0.5 ${SOFT}`}>{dayOf(log.name)}</span>
+            </button>
+          ))}
+        </div>
       </nav>
-      <article className={`overflow-auto p-4 md:p-8 ${open ? '' : 'hidden md:block'}`}>
+      <div className={`min-h-0 overflow-auto p-4 sm:p-6 ${open ? '' : 'hidden md:block'}`}>
         {open ? (
-          <>
-            <div className="flex gap-4 mb-4 text-sm">
-              <button type="button" onClick={() => setOpen(null)} className="md:hidden underline">Back</button>
-              <button type="button" onClick={download} className="underline text-slate-300">Download</button>
+          <article className={`${CARD} max-w-4xl mx-auto`}>
+            <div className={`flex flex-wrap items-center gap-2 px-4 sm:px-6 py-3 border-b ${LINE}`}>
+              <button type="button" onClick={close} className={`md:hidden ${PLAIN}`}>Back</button>
+              <span className={`text-sm mr-auto ${SOFT}`}>{about && many(about.stops, 'guard stop')}</span>
+              <button type="button" onClick={download} className={PLAIN}>Download</button>
             </div>
             <Markdown text={open.text} />
-          </>
-        ) : <p className="text-slate-400">Choose a log.</p>}
-      </article>
+          </article>
+        ) : <div className={`h-full grid place-items-center text-sm ${SOFT}`}>Choose a log to read it.</div>}
+      </div>
     </div>
   );
 }
 
-/** Headings, lists and bold, which is all that the reports use. Everything becomes text, never HTML. */
+/** Headings, lists, quotes and bold, which is all that the reports use. Everything becomes text, never HTML. */
 function Markdown({ text }) {
-  const words = (line) => line.split(/(\*\*[^*]+\*\*)/).map((part, i) => (/^\*\*[^*]+\*\*$/.test(part) ? <strong key={i}>{part.slice(2, -2)}</strong> : part));
+  const words = (line) => line.split(/(\*\*[^*]+\*\*)/).map((part, i) => (/^\*\*[^*]+\*\*$/.test(part) ? <strong key={i} className="font-semibold text-slate-900 dark:text-white">{part.slice(2, -2)}</strong> : part));
   return (
-    <div className="max-w-3xl leading-relaxed text-slate-200">
+    <div className="px-4 sm:px-6 py-5 text-[15px] leading-relaxed text-slate-700 dark:text-slate-300">
       {text.split('\n').map((line, i) => {
-        const heading = line.match(/^(#{1,4}) (.*)/), item = line.match(/^(\s*)(?:[-*]|\d+\.) (.*)/);
+        const heading = line.match(/^(#{1,4}) (.*)/), item = line.match(/^(\s*)(?:[-*]|\d+\.) (.*)/), quote = line.match(/^> ?(.*)/);
         if (heading) {
-          return heading[1].length === 1 ? <h2 key={i} className="text-2xl font-bold mb-3 text-white">{words(heading[2])}</h2>
-            : <h3 key={i} className="text-lg font-semibold mt-6 mb-2 text-white">{words(heading[2])}</h3>;
+          return heading[1].length === 1 ? <h2 key={i} className="text-xl font-semibold mb-1 text-slate-900 dark:text-white">{words(heading[2])}</h2>
+            : <h3 key={i} className={`font-semibold mt-8 pt-6 mb-3 border-t ${LINE} text-slate-900 dark:text-white`}>{words(heading[2])}</h3>;
         }
-        if (item) return <p key={i} className="flex gap-2 mb-1" style={{ paddingLeft: `${item[1].length / 2 + 0.25}rem` }}><span>•</span><span className="min-w-0 break-words">{words(item[2])}</span></p>;
-        return line.trim() ? <p key={i} className="mb-2 break-words">{words(line)}</p> : null;
+        if (quote) return <p key={i} className="px-3.5 py-2 bg-slate-100 dark:bg-slate-800 rounded-lg break-words">{words(quote[1])}</p>;
+        if (item) return <p key={i} className="flex gap-2 mb-1" style={{ paddingLeft: `${item[1].length / 2 + 0.25}rem` }}><span aria-hidden="true">•</span><span className="min-w-0 break-words">{words(item[2])}</span></p>;
+        return line.trim() ? <p key={i} className="mt-3 mb-1.5 break-words">{words(line)}</p> : null;
       })}
     </div>
   );

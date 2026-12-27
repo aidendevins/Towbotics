@@ -174,6 +174,29 @@ test('without any variables the built-in password shows things, and the fingerpr
     assert.deepEqual([knows(KEY), knows('x'.repeat(40)), knows(print.sha256), knows('')], [true, false, false, false]);
   } finally { print.sha256 = before; Object.assign(process.env, { ADMIN_PASSWORD, CONTROL_PASSWORD, ROBOT_KEY }); }
 });
+test('the figures of a log come from its own lines', () => {
+  const { figures } = require('./logs');
+  assert.deepEqual(figures('# Kitchen, 9 asks · 9 moves\n\nSaturday, 19:52 EST · Room: Hall · 12 asks · 104 moves, 31.6 m driven\n\n> - Stopped or refused: no\n- Stopped or refused 3 times: no room to turn\n- Stopped or refused: something 0.6 m ahead\n'),
+    { asks: 12, moves: 104, metres: 31.6, stops: 4 });
+  assert.deepEqual(figures('# Hello\n\nSaturday · 1 ask · no driving\n'), { asks: 1, moves: 0, metres: 0, stops: 0 });
+  assert.deepEqual(figures(''), { asks: 0, moves: 0, metres: 0, stops: 0 });
+});
+test('with a database a log is read once, and again when it changes', async () => {
+  const { pool } = require('../db'), store = require('./logs'), query = pool.query, read = [];
+  const row = { name: 'x', hash: 'one', updated: 1, body: 'Saturday · 2 asks · 3 moves, 1.5 m driven' };
+  pool.query = async (text, values) => {
+    if (/^SELECT name, hash, updated/.test(text)) return { rows: [{ name: row.name, hash: row.hash, updated: row.updated }] };
+    if (/^SELECT name, hash, body/.test(text)) { read.push(values[0]); return { rows: [row] }; }
+    return { rows: [] };
+  };
+  process.env.DATABASE_URL = 'pretend';
+  try {
+    for (let i = 0; i < 2; i += 1) assert.deepEqual(await store.list(), [{ name: 'x', updated: 1, asks: 2, moves: 3, metres: 1.5, stops: 0 }]);
+    Object.assign(row, { hash: 'two', body: 'Saturday · 4 asks · no driving' });
+    assert.equal((await store.list())[0].asks, 4);
+    assert.deepEqual(read, [['x'], ['x']]);
+  } finally { pool.query = query; delete process.env.DATABASE_URL; }
+});
 test('only the robot with the right key can be the robot', async () => {
   await assert.rejects(plug('wrong'.repeat(10)));
   assert.equal((await call('/api/testing/state')).value.online, true);
