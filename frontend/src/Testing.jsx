@@ -91,7 +91,8 @@ export default function Testing() {
   };
   const unlocked = () => { look(); openFrame(); };
   const small = tab === 'live';  // the robot's page has a list of its own at the left
-  const offline = state && !state.online;
+  const online = Boolean(state?.online) && !problem;
+  const waiting = problem ? 'Website server not answering' : state ? 'No system detected' : 'Looking for Towbot…';
   return (
     <div className="h-[100dvh] flex flex-col lg:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 antialiased">
       <aside className={`flex-none flex lg:flex-col items-center lg:items-stretch gap-1 border-b lg:border-b-0 lg:border-r ${LINE} bg-white dark:bg-slate-900 px-2 lg:px-3 lg:py-4 overflow-x-auto ${small ? 'lg:w-16' : 'lg:w-60'}`}>
@@ -130,9 +131,9 @@ export default function Testing() {
           {tab === 'overview' && <Overview state={state} logs={logs} problem={logsProblem} go={choose} show={show} />}
           {/* Kept while another tab is open, so the chat stays where it was */}
           <div className={`h-full ${tab === 'live' ? '' : 'hidden'}`}>
-            {offline ? <Offline go={choose} /> : frame && state && <iframe key={frame} title="Towbot" src={frame} className="block w-full h-full border-0" />}
+            {!online ? <EmptyLive title={waiting} go={choose} /> : frame && <iframe key={frame} title="Towbot" src={frame} className="block w-full h-full border-0" />}
           </div>
-          {tab === 'manual' && (offline ? <Offline go={choose} /> : state && frame && <Manual allowed={state.control} frame={frame} />)}
+          {tab === 'manual' && <Manual online={online} waiting={waiting} allowed={Boolean(state?.control)} frame={frame} />}
           {tab === 'logs' && <Logs logs={logs} problem={logsProblem} open={open} show={show} close={() => setOpen(null)} />}
         </main>
       </div>
@@ -140,12 +141,39 @@ export default function Testing() {
   );
 }
 
-const Offline = ({ go }) => (
-  <div className="h-full grid place-items-center p-6 text-center">
-    <div className="max-w-sm">
-      <h2 className="font-semibold">Towbot is offline</h2>
-      <p className={`mt-1 mb-5 text-sm ${SOFT}`}>It is off or has no internet. This page connects by itself when it is back.</p>
-      <button type="button" onClick={() => go('logs')} className={PLAIN}>Read the logs</button>
+const CAMERA = 'M15 10l5-3v10l-5-3M4 6h9a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2zM3 3l18 18';
+const LIDAR = 'M12 12h.01M8 8a5.7 5.7 0 000 8M16 8a5.7 5.7 0 010 8M5 5a9.9 9.9 0 000 14M19 5a9.9 9.9 0 010 14M3 3l18 18';
+const SYSTEM = 'M9 4h6a5 5 0 015 5v6a5 5 0 01-5 5H9a5 5 0 01-5-5V9a5 5 0 015-5zM9 11v2M15 11v2M3 3l18 18';
+
+/** Stands where something of the robot is shown while there is no robot. */
+const Missing = ({ icon, text, className = '' }) => (
+  <div className={`grid place-items-center rounded-xl border border-dashed border-slate-700 bg-slate-900 text-slate-400 p-4 ${className}`}>
+    <span className="flex flex-col items-center gap-2 text-sm text-center"><Icon path={icon} className="w-7 h-7" />{text}</span>
+  </div>
+);
+
+/** The Live tab without a robot: the same places as on the robot's own page. */
+const EmptyLive = ({ title, go }) => (
+  <div className="h-full overflow-auto lg:overflow-hidden grid lg:grid-cols-[minmax(0,1fr)_20rem]">
+    <div className="min-h-[24rem] lg:min-h-0 flex flex-col">
+      <div className="flex-1 grid place-items-center p-6 text-center">
+        <div className="max-w-sm">
+          <span className={`inline-block mb-3 ${SOFT}`}><Icon path={SYSTEM} className="w-10 h-10" /></span>
+          <h2 className="font-semibold">{title}</h2>
+          <p className={`mt-1 mb-5 text-sm ${SOFT}`}>Towbot may be off or without internet. The chat, camera and LiDAR appear here by themselves when it connects.</p>
+          <button type="button" onClick={() => go('logs')} className={PLAIN}>Read the logs</button>
+        </div>
+      </div>
+      <div className={`flex gap-3 p-4 border-t ${LINE} bg-white dark:bg-slate-900`}>
+        <input disabled aria-label="Message Towbot" placeholder="Towbot can’t be reached" className={`flex-1 min-w-0 px-3.5 py-2.5 rounded-lg border ${LINE} bg-slate-50 dark:bg-slate-800 placeholder-slate-400`} />
+        <button type="button" disabled className={PRIMARY}>Send</button>
+      </div>
+    </div>
+    <div className={`p-4 space-y-3 border-t lg:border-t-0 lg:border-l ${LINE} bg-white dark:bg-slate-900 lg:overflow-auto`}>
+      <h2 className="text-sm font-semibold">Live view</h2>
+      <Missing icon={CAMERA} text="No camera feed" className="aspect-[4/3]" />
+      <Missing icon={LIDAR} text="No LiDAR feed" className="aspect-square" />
+      <p className={`text-sm ${SOFT}`}>Ultrasonic: no signal</p>
     </div>
   </div>
 );
@@ -259,7 +287,7 @@ function Overview({ state, logs, problem, go, show }) {
 
 const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 
-function Manual({ allowed, frame }) {
+function Manual({ online, waiting, allowed, frame }) {
   const [on, setOn] = useState(false);
   const [starting, setStarting] = useState(false);
   const [note, setNote] = useState('');
@@ -366,7 +394,14 @@ function Manual({ allowed, frame }) {
         <section className={`${CARD} overflow-hidden`} aria-labelledby="seen">
           <h2 id="seen" className={`px-4 sm:px-5 py-3.5 font-semibold border-b ${LINE}`}>Camera and LiDAR</h2>
           {/* Not clickable: a click into the frame would take the arrow keys away */}
-          <div className="bg-[#020617] p-3"><iframe title="Camera and LiDAR" src={`${frame}watch`} tabIndex={-1} className="block w-full aspect-[2/1] border-0 pointer-events-none" /></div>
+          <div className="bg-[#020617] p-3">
+            {online && frame ? <iframe title="Camera and LiDAR" src={`${frame}watch`} tabIndex={-1} className="block w-full aspect-[2/1] border-0 pointer-events-none" /> : (
+              <div className="grid grid-cols-[4fr_3fr] gap-3">
+                <Missing icon={CAMERA} text="No camera feed" className="aspect-[4/3]" />
+                <Missing icon={LIDAR} text="No LiDAR feed" />
+              </div>
+            )}
+          </div>
         </section>
         <section className={CARD} aria-label="Manual control">
           <div className="sticky top-0 z-10 p-4 sm:p-5 pb-3 sm:pb-3 rounded-t-xl bg-white dark:bg-slate-900">
@@ -386,8 +421,9 @@ function Manual({ allowed, frame }) {
                   <input type="checkbox" checked={safe} onChange={(e) => setSafe(e.target.checked)} className="mt-0.5 w-4 h-4 flex-none accent-blue-600" />
                   Somebody is beside Towbot and can reach its power switch
                 </label>
-                <button type="button" disabled={!allowed || !safe || starting} onClick={begin} className={`w-full ${PRIMARY}`}>{starting ? 'Starting…' : 'Take control'}</button>
-                {!allowed && <p className={`text-sm ${SOFT}`}>Control is locked. See the line at the top.</p>}
+                <button type="button" disabled={!online || !allowed || !safe || starting} onClick={begin} className={`w-full ${PRIMARY}`}>{starting ? 'Starting…' : 'Take control'}</button>
+                {!online ? <p className={`text-sm ${SOFT}`}>{waiting}. The controls work again when Towbot connects.</p>
+                  : !allowed && <p className={`text-sm ${SOFT}`}>Control is locked. See the line at the top.</p>}
               </>
             )}
             {note && !on && <p role="status" className={`text-sm ${SOFT}`}>{note}</p>}
