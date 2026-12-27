@@ -69,7 +69,7 @@ test('a few wrong passwords lock that address out, and not the others', async ()
 test('a password that is short, missing or used twice lets nobody in', async () => {
   const { ADMIN_PASSWORD, CONTROL_PASSWORD } = process.env;
   try {
-    for (const short of ['061', '']) {
+    for (const short of ['061']) {
       process.env.ADMIN_PASSWORD = short;
       assert.equal((await call('/api/login', { token: null, body: { password: short } })).status, 503);
     }
@@ -158,6 +158,21 @@ test('logs stay readable while the robot is off', async () => {
   robot.terminate();
   assert.deepEqual((await call('/api/testing/logs')).value.logs.map((l) => l.name), [name]);
   assert.equal((await call(`/api/testing/logs/${encodeURIComponent(name)}`)).value.text, text);
+});
+test('without any variables the built-in password shows things, and the fingerprint knows the robot', async () => {
+  const { ADMIN_PASSWORD, CONTROL_PASSWORD, ROBOT_KEY } = process.env, print = require('./robot-key.json'), before = print.sha256;
+  try {
+    for (const name of ['ADMIN_PASSWORD', 'CONTROL_PASSWORD', 'ROBOT_KEY']) delete process.env[name];
+    const { token } = (await call('/api/login', { token: null, body: { password: '0612' } })).value;
+    assert.equal((await call('/api/testing/state', { token })).value.unlockable, false);
+    const at = await frame({ token });
+    assert.equal((await call(`${at}api/chats/x/arm`, { body: {} })).status, 403);
+    const knows = (key) => access.robotKey({ headers: { authorization: `Bearer ${key}` } });
+    print.sha256 = '';
+    assert.equal(knows(KEY), false);
+    print.sha256 = crypto.createHash('sha256').update(KEY).digest('hex');
+    assert.deepEqual([knows(KEY), knows('x'.repeat(40)), knows(print.sha256), knows('')], [true, false, false, false]);
+  } finally { print.sha256 = before; Object.assign(process.env, { ADMIN_PASSWORD, CONTROL_PASSWORD, ROBOT_KEY }); }
 });
 test('only the robot with the right key can be the robot', async () => {
   await assert.rejects(plug('wrong'.repeat(10)));

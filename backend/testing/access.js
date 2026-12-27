@@ -1,21 +1,24 @@
-// Who may do what on /admin and /testing. The passwords live only in the server's variables, never in the code:
-//   ADMIN_PASSWORD    opens /admin and /testing (which show everything)
+// Who may do what on /admin and /testing. Variables of the server, all optional:
+//   ADMIN_PASSWORD    opens /admin and /testing (which show everything). Without it: BUILT_IN below
 //   CONTROL_PASSWORD  lets somebody who isn't on the robot's Wi-Fi control it
-//   ROBOT_KEY         proves that the robot is the robot
+//   ROBOT_KEY         proves that the robot is the robot. Without it: its fingerprint in robot-key.json, which is no secret
 const crypto = require('crypto');
 const net = require('net');
+const fingerprint = require('./robot-key.json');
 
 const PAGE_HOURS = 12;
 const CONTROL_MINUTES = 60;
 // The owner wants a short page password for now (2026-12-27). It only shows things; the one that moves the robot stays long.
+// Anybody who can read this code knows it. To change it, set ADMIN_PASSWORD on the server; that needs no new code.
+const BUILT_IN = '0612';
 const SHORTEST = { ADMIN_PASSWORD: 4, CONTROL_PASSWORD: 10 };
 const WINDOW = 15 * 60 * 1000;
 const TRIES = 5;          // wrong passwords from one address in WINDOW
 const TRIES_ALL = 60;     // from everybody together
 
 const password = (name) => {
-  const value = process.env[name] || '';
-  if (name === 'CONTROL_PASSWORD' && value === process.env.ADMIN_PASSWORD) return null;  // then it would protect nothing
+  const value = process.env[name] || (name === 'ADMIN_PASSWORD' ? BUILT_IN : '');
+  if (name === 'CONTROL_PASSWORD' && value === (process.env.ADMIN_PASSWORD || BUILT_IN)) return null;  // then it would protect nothing
   return value.length >= SHORTEST[name] ? value : null;  // a short one counts as none, so nobody gets in with it
 };
 const digest = (text) => crypto.createHash('sha256').update(String(text)).digest();
@@ -101,8 +104,11 @@ function requirePage(req, res, next) {
 }
 
 function robotKey(req) {
-  const right = process.env.ROBOT_KEY || '';
-  return right.length >= 32 && equal(bearer(req), right);
+  const right = process.env.ROBOT_KEY || '', given = bearer(req);
+  if (given.length < 32) return false;
+  if (right) return right.length >= 32 && equal(given, right);
+  const print = Buffer.from(fingerprint.sha256, 'hex');
+  return print.length === 32 && crypto.timingSafeEqual(digest(given), print);
 }
 
 module.exports = { PAGE_HOURS, CONTROL_MINUTES, sign, read, address, sameNetwork, admit, canUnlock, requirePage, robotKey, forget: () => wrong.clear() };

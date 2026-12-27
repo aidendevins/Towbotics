@@ -10,13 +10,15 @@ Live view and chat, manual control, and logs of Towbot. `/admin` and `/testing` 
 "On Towbot's Wi-Fi" means that the visitor and the robot reach the internet from the same public address.
 Manual control has **no collision guard**.
 
-## Railway variables (backend service)
+## Passwords
 
-- `ADMIN_PASSWORD`: at least 4 characters, better a long one: it shows the camera and the contacts. Without it nobody can sign in, also not to `/admin`.
-- `CONTROL_PASSWORD`: at least 10 characters, and another one than `ADMIN_PASSWORD`. Without it control works on the Wi-Fi only.
-- `ROBOT_KEY`: the `key` in `~/.config/rax/website.json` on the robot.
+Nothing has to be set in Railway. These variables of the backend service change how it works, without new code:
 
-Set them before the new code goes live. Changing one signs everybody out.
+- `ADMIN_PASSWORD`: replaces the built-in page password, which anybody who can read this code knows.
+- `CONTROL_PASSWORD`: at least 10 characters, and another one than the page password. Without it control works on the Wi-Fi only.
+- `ROBOT_KEY`: replaces `backend/testing/robot-key.json`, the fingerprint of the key in `~/.config/rax/website.json` on the robot.
+
+Changing one signs everybody out. Without `ROBOT_KEY` a restart of the server does too.
 
 ## How it works
 
