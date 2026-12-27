@@ -7,7 +7,8 @@ const net = require('net');
 
 const PAGE_HOURS = 12;
 const CONTROL_MINUTES = 60;
-const SHORTEST = 10;
+// The owner wants a short page password for now (2026-12-27). It only shows things; the one that moves the robot stays long.
+const SHORTEST = { ADMIN_PASSWORD: 4, CONTROL_PASSWORD: 10 };
 const WINDOW = 15 * 60 * 1000;
 const TRIES = 5;          // wrong passwords from one address in WINDOW
 const TRIES_ALL = 60;     // from everybody together
@@ -15,7 +16,7 @@ const TRIES_ALL = 60;     // from everybody together
 const password = (name) => {
   const value = process.env[name] || '';
   if (name === 'CONTROL_PASSWORD' && value === process.env.ADMIN_PASSWORD) return null;  // then it would protect nothing
-  return value.length >= SHORTEST ? value : null;  // a short one counts as none, so nobody gets in with it
+  return value.length >= SHORTEST[name] ? value : null;  // a short one counts as none, so nobody gets in with it
 };
 const digest = (text) => crypto.createHash('sha256').update(String(text)).digest();
 const equal = (a, b) => crypto.timingSafeEqual(digest(a), digest(b));
@@ -74,7 +75,7 @@ function recent(key) {
 function admit(req, res, name) {
   const right = password(name), from = address(req) || 'unknown';
   if (!right) {
-    res.status(503).json({ error: `${name} is not set on the server, is shorter than ${SHORTEST} characters, or is the same as the other password.` });
+    res.status(503).json({ error: `${name} is not set on the server, is shorter than ${SHORTEST[name]} characters, or is the same as the other password.` });
     return false;
   }
   if (recent(from).length >= TRIES || recent('*').length >= TRIES_ALL) {
@@ -90,6 +91,8 @@ function admit(req, res, name) {
   return false;
 }
 
+const canUnlock = () => Boolean(password('CONTROL_PASSWORD'));
+
 const bearer = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
 const signedIn = (req) => read(bearer(req), 'page');
 function requirePage(req, res, next) {
@@ -102,4 +105,4 @@ function robotKey(req) {
   return right.length >= 32 && equal(bearer(req), right);
 }
 
-module.exports = { PAGE_HOURS, CONTROL_MINUTES, sign, read, address, sameNetwork, admit, requirePage, robotKey, forget: () => wrong.clear() };
+module.exports = { PAGE_HOURS, CONTROL_MINUTES, sign, read, address, sameNetwork, admit, canUnlock, requirePage, robotKey, forget: () => wrong.clear() };

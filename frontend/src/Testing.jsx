@@ -100,6 +100,7 @@ function Permission({ state, onUnlocked, onLock }) {
       </p>
     );
   }
+  if (!state.unlockable) return <p className="px-4 py-1.5 text-sm bg-slate-900 text-slate-300">You are not on Towbot’s Wi-Fi, so you can only watch and press STOP.</p>;
   const unlock = async (event) => {
     event.preventDefault();
     setError('');
@@ -242,7 +243,7 @@ function Manual({ allowed, frame }) {
             </label>
             <button type="button" disabled={!allowed || !safe || starting} onClick={begin}
               className="w-full py-3 rounded-lg bg-amber-500 text-slate-900 font-semibold disabled:opacity-40">{starting ? 'Starting…' : 'Take control'}</button>
-            {!allowed && <p className="text-sm text-slate-400">Control is locked: enter the control password above.</p>}
+            {!allowed && <p className="text-sm text-slate-400">Control is locked. See the line at the top.</p>}
           </>
         )}
         {note && !on && <p role="status" className="text-sm text-slate-300">{note}</p>}

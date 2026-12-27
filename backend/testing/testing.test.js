@@ -69,10 +69,16 @@ test('a few wrong passwords lock that address out, and not the others', async ()
 test('a password that is short, missing or used twice lets nobody in', async () => {
   const { ADMIN_PASSWORD, CONTROL_PASSWORD } = process.env;
   try {
-    for (const short of ['0612', '']) {
+    for (const short of ['061', '']) {
       process.env.ADMIN_PASSWORD = short;
       assert.equal((await call('/api/login', { token: null, body: { password: short } })).status, 503);
     }
+    process.env.ADMIN_PASSWORD = '0612';  // short is enough to look, not to control
+    assert.equal((await call('/api/login', { token: null, body: { password: '0612' } })).status, 200);
+    process.env.CONTROL_PASSWORD = '4711';
+    const short = access.sign({ kind: 'page' }, 5);
+    assert.equal((await call('/api/testing/unlock', { token: short, body: { password: '4711' } })).status, 503);
+    assert.equal((await call('/api/testing/state', { token: short })).value.unlockable, false);
     process.env.ADMIN_PASSWORD = ADMIN_PASSWORD;
     process.env.CONTROL_PASSWORD = ADMIN_PASSWORD;
     const token = access.sign({ kind: 'page' }, 5);

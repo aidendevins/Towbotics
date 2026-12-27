@@ -14,7 +14,7 @@ const unlocked = (req) => access.read(req.headers['x-control'], 'control');
 
 api.get('/state', (req, res) => {
   const wifi = robot.sameWifi(req), control = unlocked(req);
-  res.json({ online: robot.online(), since: robot.since(), driving: robot.driving(), wifi, control: wifi || Boolean(control), until: control?.until ?? null });
+  res.json({ online: robot.online(), since: robot.since(), driving: robot.driving(), wifi, control: wifi || Boolean(control), until: control?.until ?? null, unlockable: access.canUnlock() });
 });
 api.post('/unlock', (req, res) => {
   if (access.admit(req, res, 'CONTROL_PASSWORD')) res.json({ control: access.sign({ kind: 'control' }, access.CONTROL_MINUTES) });

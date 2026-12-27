@@ -12,8 +12,8 @@ Manual control has **no collision guard**.
 
 ## Railway variables (backend service)
 
-- `ADMIN_PASSWORD`: at least 10 characters. Without it nobody can sign in, also not to `/admin`.
-- `CONTROL_PASSWORD`: at least 10 characters, and another one than `ADMIN_PASSWORD`.
+- `ADMIN_PASSWORD`: at least 4 characters, better a long one: it shows the camera and the contacts. Without it nobody can sign in, also not to `/admin`.
+- `CONTROL_PASSWORD`: at least 10 characters, and another one than `ADMIN_PASSWORD`. Without it control works on the Wi-Fi only.
 - `ROBOT_KEY`: the `key` in `~/.config/rax/website.json` on the robot.
 
 Set them before the new code goes live. Changing one signs everybody out.
