@@ -1,8 +1,9 @@
 // The connection to the robot. The robot opens it (services/website.py in the towbot repository), and the pages it is asked for,
-// its logs and the commands of manual control all travel over it.
+// its logs, what it knows how to do and the commands of manual control all travel over it.
 const { WebSocketServer } = require('ws');
 const access = require('./access');
 const logs = require('./logs');
+const memory = require('./memory');
 
 const PING = 10000;
 const PATIENCE = 25000;        // for the first word of an answer
@@ -79,7 +80,33 @@ function hear(data, binary) {
     logs.missing(message.reports).then((want) => want.length && tell({ want })).catch((error) => console.error('[testing] logs:', error.message));
   } else if (message.report) {
     logs.save(message.report, message.text).catch((error) => console.error('[testing] logs:', error.message));
+  } else if (message.memory) {
+    remember('memory', async () => {
+      const want = await memory.save(message.memory);
+      if (want.length) tell({ want_films: want });
+    });
+  } else if (message.rooms) {
+    remember('rooms', () => memory.saveRooms(message.rooms));
+  } else if (message.film) {
+    remember(message.film, () => memory.saveFilm(message.film, message.gif), true);  // the next list asks for it again
   }
+}
+
+const latest = new Map();
+/** The robot sends a thing once, so it is written down again later if the database doesn't answer, unless something newer has come. */
+async function remember(what, write, givesUp = false) {
+  latest.set(what, write);
+  for (let wait = 1000; latest.get(what) === write; wait *= 4) {
+    try {
+      await write();
+      break;
+    } catch (error) {
+      console.error('[testing] memory:', error.message);
+      if (givesUp && wait > 300000) break;
+      await new Promise((done) => { setTimeout(done, Math.min(wait, 300000)).unref(); });
+    }
+  }
+  if (latest.get(what) === write) latest.delete(what);
 }
 
 /** Ends the driving of this browser. */

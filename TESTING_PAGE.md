@@ -1,6 +1,6 @@
 # towbotic.com/testing
 
-Live view and chat, manual control, and logs of Towbot. `/admin` and `/testing` share one password.
+Live view and chat, manual control, logs, and what Towbot knows how to do. `/admin` and `/testing` share one password.
 
 | | On Towbot's Wi-Fi | Elsewhere |
 |---|---|---|
@@ -25,5 +25,17 @@ Changing one signs everybody out. Without `ROBOT_KEY` a restart of the server do
 The robot opens one connection to this server (`services/website.py` in the towbot repository), so no port at home is open.
 `backend/testing/` checks the passwords and passes requests on. Logs are copied to the table `testing_logs`, so they can be read
 while the robot is off. Tests: `cd backend && npm test`.
+
+The Memory tab has two parts. The robot works both out by itself and sends them, so nothing here has to be edited when it learns something:
+
+- **Skills:** primitives, skills and tasks that Towbot can use again, once they have worked on the robot (`services/memory.py` in the towbot
+  repository). Single runs aren't shown. A skill that Towbot has saved itself is drawn from one of its real runs. A piece of the main library
+  shows an example drawing, and the card says so.
+- **Rooms:** a rough plan of each room that the user has named, drawn from the LiDAR, with obstacles, notes and where Towbot last stood in it
+  (`services/room_maps.py`). `frontend/src/RoomPlan.jsx` draws it. No pictures of the camera are ever sent.
+
+They are kept in the tables `testing_memory` and `testing_films`, so they can be read while the robot is off. A list is always replaced as a
+whole, so what is no longer true goes away here too. **Anybody with the page password can see the names, plans and notes of the rooms.** The
+built-in password is in this public repository, so set `ADMIN_PASSWORD` on the server to keep them private.
 
 To cut the robot off from the website: `systemctl --user disable --now towbot-website` on the robot.

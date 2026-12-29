@@ -2,6 +2,7 @@
 const express = require('express');
 const access = require('./access');
 const logs = require('./logs');
+const memory = require('./memory');
 const robot = require('./robot');
 
 const LOCKED = 'Control is locked. Join the Wi-Fi of the robot, or enter the control password on this page.';
@@ -33,6 +34,14 @@ api.get('/logs/:name', async (req, res, next) => {
   try {
     const text = await logs.one(req.params.name);
     if (text === null) res.status(404).json({ error: 'No such log' }); else res.json({ text });
+  } catch (error) { next(error); }
+});
+api.get('/memory', async (req, res, next) => { try { res.json(await memory.read()); } catch (error) { next(error); } });
+api.get('/memory/:sha', async (req, res, next) => {
+  try {
+    const gif = await memory.film(req.params.sha);
+    if (!gif) return void res.status(404).json({ error: 'No such drawing' });
+    res.set({ 'Content-Type': 'image/gif', 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' }).send(gif);
   } catch (error) { next(error); }
 });
 

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API_URL, Login, auth, pageToken, sendPassword, signOut, signedIn } from './Login';
+import RoomPlan, { MARKS } from './RoomPlan';
 import './index.css';
 
 const SERVER = API_URL.replace(/\/api\/?$/, '');
@@ -9,6 +10,7 @@ const TABS = [
   ['live', 'Live', 'M15 10l5-3v10l-5-3M4 6h9a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2z'],
   ['manual', 'Manual control', 'M12 3v18M3 12h18M12 3L9 6M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3'],
   ['logs', 'Logs', 'M7 3h7l5 5v11a2 2 0 01-2 2H7a2 2 0 01-2-2V5a2 2 0 012-2zM14 3v5h5M9 13h6M9 17h6'],
+  ['memory', 'Memory', 'M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5'],
 ];
 const LINE = 'border-slate-200 dark:border-slate-800';
 const CARD = `rounded-xl border ${LINE} bg-white dark:bg-slate-900 shadow-sm`;
@@ -49,6 +51,8 @@ export default function Testing() {
   const [logs, setLogs] = useState(null);
   const [logsProblem, setLogsProblem] = useState('');
   const [open, setOpen] = useState(null);
+  const [memory, setMemory] = useState(null);
+  const [memoryProblem, setMemoryProblem] = useState('');
 
   const leave = useCallback(() => {
     signOut();
@@ -57,6 +61,8 @@ export default function Testing() {
     setState(null);
     setLogs(null);
     setOpen(null);
+    setMemory(null);
+    forgetFilms();
     setInside(false);
   }, []);
 
@@ -75,10 +81,12 @@ export default function Testing() {
   useEffect(() => {
     if (!inside) return undefined;
     const readLogs = () => ask('/logs').then((value) => { setLogs(value.logs); setLogsProblem(''); }).catch((e) => setLogsProblem(e.message));
+    const readMemory = () => ask('/memory').then((value) => { setMemory(value); setMemoryProblem(''); }).catch((e) => setMemoryProblem(e.message));
     openFrame();
     look();
     readLogs();
-    const timers = [setInterval(look, 5000), setInterval(readLogs, 30000)];
+    readMemory();
+    const timers = [setInterval(look, 5000), setInterval(readLogs, 30000), setInterval(readMemory, 30000)];
     return () => timers.forEach(clearInterval);
   }, [inside, look, openFrame]);
 
@@ -135,6 +143,7 @@ export default function Testing() {
           </div>
           {tab === 'manual' && <Manual online={online} waiting={waiting} allowed={Boolean(state?.control)} frame={frame} />}
           {tab === 'logs' && <Logs logs={logs} problem={logsProblem} open={open} show={show} close={() => setOpen(null)} />}
+          {tab === 'memory' && <Memory memory={memory} problem={memoryProblem} />}
         </main>
       </div>
     </div>
@@ -485,6 +494,213 @@ function Logs({ logs, problem, open, show, close }) {
             <Markdown text={open.text} />
           </article>
         ) : <div className={`h-full grid place-items-center text-sm ${SOFT}`}>Choose a log to read it.</div>}
+      </div>
+    </div>
+  );
+}
+
+const films = new Map();  // sha256 -> the address of a drawing in this browser. An <img> can't send the permission itself
+const forgetFilms = () => { films.forEach((film) => film.then(URL.revokeObjectURL, () => {})); films.clear(); };
+function getFilm(sha) {
+  if (!films.has(sha)) {
+    const film = fetch(`${API_URL}/testing/memory/${sha}`, { headers: auth(), signal: AbortSignal.timeout(30000) })
+      .then((reply) => { if (!reply.ok) throw new Error('No drawing'); return reply.blob(); }).then((blob) => URL.createObjectURL(blob));
+    films.set(sha, film);
+    film.catch(() => films.delete(sha));  // it may still be on its way from the robot. The next look tries again
+  }
+  return films.get(sha);
+}
+
+/** A drawing of Towbot from above. While paused it shows the first picture. */
+function Film({ item, title, moving, tick }) {
+  const [drawing, setDrawing] = useState(null);  // {sha, address}
+  const [near, setNear] = useState(false);
+  const box = useRef(null), still = useRef(null), picture = useRef(null);
+  useEffect(() => {
+    const watch = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) { setNear(true); watch.disconnect(); } }, { rootMargin: '300px' });
+    watch.observe(box.current);
+    return () => watch.disconnect();
+  }, []);
+  useEffect(() => {
+    let here = true;
+    if (near && item.film) getFilm(item.film).then((address) => here && setDrawing({ sha: item.film, address }), () => {});
+    return () => { here = false; };
+  }, [near, item.film, tick]);
+  const freeze = () => still.current?.getContext('2d').drawImage(picture.current, 0, 0, 320, 240);
+  return (
+    <div ref={box} className="relative aspect-[4/3] bg-[#f6f1e7] grid place-items-center overflow-hidden">
+      {item.film && drawing?.sha === item.film ? (
+        <>
+          <img ref={picture} src={drawing.address} alt={`${title}, ${item.drawn === 'library' ? 'an example ' : ''}drawn from above`} width="320" height="240" onLoad={freeze} className="w-full h-full" />
+          <canvas ref={still} width="320" height="240" aria-hidden="true" className={`absolute inset-0 w-full h-full ${moving ? 'hidden' : ''}`} />
+        </>
+      ) : <span className="px-4 text-center text-sm text-[#6b6253]">{item.film ? 'Loading…' : item.drawn === 'soon' ? 'Towbot is drawing this one' : 'No drawing of this one'}</span>}
+    </div>
+  );
+}
+
+const KINDS = [
+  ['task', 'Tasks', 'Whole jobs, from start to finish'],
+  ['skill', 'Skills', 'Abilities that tasks are built from'],
+  ['primitive', 'Primitives', 'Single moves and readings that everything else is built from'],
+];
+const upper = (words) => words.charAt(0).toUpperCase() + words.slice(1);
+const titleOf = (name) => upper(name.replace(/-/g, ' '));
+const shortDay = (seconds) => new Date(seconds * 1000).toLocaleDateString([], { month: 'short', day: 'numeric' });
+
+/** "direction: cw|ccw" for people. */
+function optionOf({ name, type }) {
+  const values = type.includes('|') ? type.split('|').map((v) => ({ cw: 'clockwise', ccw: 'counterclockwise' }[v] || v)).join(' or ') : /^[\d.]+-[\d.]+$/.test(type) ? type.replace('-', ' to ') : '';
+  return `${({ obj: 'object' }[name] || name).replace(/_/g, ' ')}${values && `: ${values}`}`;
+}
+
+function Known({ item, moving, tick }) {
+  const title = titleOf(item.name), { seconds, metres } = item.best;
+  const facts = [
+    item.tries > item.runs ? `Worked ${item.runs} of ${item.tries} times` : item.runs && `${item.tries ? 'Worked' : 'Done'} ${many(item.runs, 'time')}`,
+    item.rooms > 0 && `in ${many(item.rooms, 'room')}`,
+    item.last && `last on ${shortDay(item.last)}`,
+  ].filter(Boolean).join(', ');
+  const typical = [seconds > 0 && `${Math.round(seconds)} s`, metres > 0 && `${metres.toFixed(1)} m`].filter(Boolean).join(', ');
+  return (
+    <li className={`${CARD} overflow-hidden flex flex-col ${item.film || item.drawn ? '' : 'self-start'}`}>
+      {(item.film || item.drawn) && <Film item={item} title={title} moving={moving} tick={tick} />}
+      <div className="p-4 flex-1 flex flex-col gap-2">
+        <div className="flex flex-wrap items-start gap-2">
+          <h3 className="font-semibold mr-auto break-words min-w-0">{title}</h3>
+          {item.learned && <Badge tone="good">Learned by itself</Badge>}
+        </div>
+        {item.about && <p className="text-sm text-slate-700 dark:text-slate-300 break-words">{upper(item.about)}</p>}
+        {item.params.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span className={SOFT}>Can change</span>
+            {item.params.map((param) => <span key={param.name} className="rounded-md bg-slate-100 dark:bg-slate-800 px-2 py-1 break-words min-w-0">{optionOf(param)}</span>)}
+          </div>
+        )}
+        <p className={`mt-auto pt-1 text-sm ${SOFT}`}>
+          {facts}{typical && <span className="block">Best way so far: {typical}</span>}
+          {item.drawn === 'run' && item.when && <span className="block">Drawn from its run on {shortDay(item.when)}</span>}
+          {item.drawn === 'library' && <span className="block">The drawing is an example, not a real run</span>}
+        </p>
+        {item.warning && <p className="text-sm text-amber-800 dark:text-amber-300">Careful: {item.warning}</p>}
+      </div>
+    </li>
+  );
+}
+
+const Nothing = ({ children }) => <p className={`rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center text-sm ${SOFT}`}>{children}</p>;
+
+/** What Towbot can do again, sorted by layer. */
+function Skills({ memory }) {
+  const [moving, setMoving] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
+  return (
+    <div className="space-y-8">
+      <div className="flex flex-wrap items-center gap-3">
+        <p className={`mr-auto text-sm ${SOFT}`}>What Towbot can do again in other situations, once it has worked. Single runs are in the logs.</p>
+        {memory.items.some((item) => item.film) && <button type="button" onClick={() => setMoving(!moving)} className={PLAIN}>{moving ? 'Pause drawings' : 'Play drawings'}</button>}
+      </div>
+      {KINDS.map(([kind, name, about]) => {
+        const known = memory.items.filter((item) => item.layer === kind).sort((a, b) => Boolean(b.film || b.drawn) - Boolean(a.film || a.drawn));
+        return (
+          <section key={kind} aria-labelledby={`memory-${kind}`}>
+            <h2 id={`memory-${kind}`} className="font-semibold">{name} <span className={`font-normal ${SOFT}`}>{known.length}</span></h2>
+            <p className={`mb-3 text-sm ${SOFT}`}>{about}</p>
+            {known.length ? (
+              <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                {known.map((item) => <Known key={item.name} item={item} moving={moving} tick={memory} />)}
+              </ul>
+            ) : <Nothing>{memory.updated ? 'None yet' : 'Towbot has not sent its memory yet'}</Nothing>}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The rooms that Towbot knows, each drawn from its LiDAR, with what it noted there. */
+function Rooms({ memory }) {
+  const [name, setName] = useState('');
+  const [chosen, setChosen] = useState(null);
+  const { rooms } = memory, room = rooms.find((one) => one.name === name) || rooms[0];
+  if (!room) return <Nothing>{memory.updated ? 'Towbot knows no rooms yet. Tell it in a chat which room it is in, and it starts to draw it.' : 'Towbot has not sent its memory yet'}</Nothing>;
+  const { plan, notes } = room;
+  const facts = [plan && `About ${plan.size[0].toFixed(1)} × ${plan.size[1].toFixed(1)} m`, plan && many(plan.things.length, 'obstacle'), room.seen && `last visit on ${shortDay(room.seen)}`].filter(Boolean).join(', ');
+  return (
+    <div className="space-y-5">
+      <ul className="flex gap-3 overflow-x-auto -mx-1 px-1 py-1" aria-label="Rooms">
+        {rooms.map((one) => (
+          <li key={one.name} className="flex-none">
+            <button type="button" aria-pressed={one === room} onClick={() => { setName(one.name); setChosen(null); }}
+              className={`block w-40 rounded-xl overflow-hidden border text-left bg-white dark:bg-slate-900 shadow-sm ${FOCUS} ${one === room ? 'border-blue-600 ring-2 ring-blue-600' : `${LINE} hover:border-slate-400 dark:hover:border-slate-600`}`}>
+              {one.plan ? <RoomPlan room={one} small /> : <span className={`h-[104px] grid place-items-center text-xs ${SOFT} bg-slate-100 dark:bg-slate-800`}>No plan yet</span>}
+              <span className="block px-3 py-2 text-sm font-semibold truncate">{one.name}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <section className={`${CARD} overflow-hidden`} aria-labelledby="room-name">
+        <div className={`px-4 sm:px-5 py-4 border-b ${LINE}`}>
+          <h2 id="room-name" className="text-lg font-semibold break-words">{room.name}</h2>
+          <p className={`text-sm ${SOFT}`}>{facts}</p>
+        </div>
+        <div className="grid lg:grid-cols-[minmax(0,1fr)_20rem]">
+          <div className="min-w-0">
+            {plan ? <RoomPlan key={room.name} room={room} chosen={chosen} choose={setChosen} /> : (
+              <p className={`p-8 text-center text-sm ${SOFT}`}>No plan yet. Towbot draws one as it drives around here, once you have told it that this is the {room.name.replace(/^the /i, '')}.</p>
+            )}
+          </div>
+          <div className={`border-t lg:border-t-0 lg:border-l ${LINE} p-4 sm:p-5 lg:max-h-[36rem] lg:overflow-auto`}>
+            <h3 className="font-semibold">Notes <span className={`font-normal ${SOFT}`}>{notes.length}</span></h3>
+            {notes.length ? (
+              <ul key={room.name} className="mt-3 space-y-1.5">
+                {notes.map((note, n) => {
+                  const [colour, kind] = MARKS[note.kind];
+                  return (
+                    <li key={n} onMouseEnter={() => note.at && setChosen(n)} onMouseLeave={() => setChosen(null)}
+                      className={`flex gap-3 rounded-lg p-2 -mx-2 ${chosen === n ? 'bg-slate-100 dark:bg-slate-800' : ''}`}>
+                      <span aria-hidden="true" className="mt-1 w-3.5 h-3.5 flex-none rounded" style={{ background: `${colour}47`, border: `2px ${note.sure ? 'solid' : 'dashed'} ${colour}` }} />
+                      <div className="min-w-0 text-sm">
+                        <p className="font-semibold break-words">{note.label || upper(note.text)}</p>
+                        {note.label && <p className="text-slate-700 dark:text-slate-300 break-words">{upper(note.text)}</p>}
+                        <p className={`text-xs mt-0.5 ${SOFT}`}>{[kind, !note.sure && 'seen only once so far', plan && !note.at && 'not on the plan'].filter(Boolean).join(', ')}</p>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : <p className={`mt-2 text-sm ${SOFT}`}>None yet. Towbot notes what changes how it drives here, such as a rug that its wheels slip on.</p>}
+          </div>
+        </div>
+        {plan && (
+          <p className={`px-4 sm:px-5 py-3 border-t ${LINE} text-xs ${SOFT}`}>
+            A rough plan from {many(plan.looks || 1, 'LiDAR scan')}. Striped parts have not been seen yet. The LiDAR looks about 20 cm above the floor, so flat things are only here if Towbot noted them.{room.robot && ' Towbot is drawn where it last stood in this room.'}
+          </p>
+        )}
+      </section>
+    </div>
+  );
+}
+
+const VIEWS = [['skills', 'Skills'], ['rooms', 'Rooms']];
+
+/** What Towbot remembers. The robot sends it by itself. */
+function Memory({ memory, problem }) {
+  const [view, setView] = useState('skills');
+  return (
+    <div className="h-full overflow-auto">
+      <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1 mr-auto" role="group" aria-label="What to show">
+            {VIEWS.map(([id, name]) => (
+              <button key={id} type="button" aria-pressed={view === id} onClick={() => setView(id)}
+                className={`rounded-md px-4 py-2 text-sm font-semibold ${FOCUS} ${view === id ? 'bg-white dark:bg-slate-950 shadow-sm' : `${SOFT} hover:text-slate-900 dark:hover:text-slate-100`}`}>{name}</button>
+            ))}
+          </div>
+          {memory?.updated && <p className={`text-sm ${SOFT}`}>Updated {new Date(memory.updated).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p>}
+        </div>
+        {problem && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{problem}</p>}
+        {!memory && !problem && <p className={`text-sm ${SOFT}`}>Loading…</p>}
+        {memory && (view === 'skills' ? <Skills memory={memory} /> : <Rooms memory={memory} />)}
       </div>
     </div>
   );

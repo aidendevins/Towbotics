@@ -56,7 +56,7 @@ after(() => { robot.terminate(); server.close(); server.closeAllConnections(); }
 
 test('without the password nothing is shown', async () => {
   for (const token of [null, '0612', 'a.b', `${page}x`, page.replace(/^./, 'x')]) {
-    for (const path of ['/api/admin/contacts', '/api/admin/analytics', '/api/testing/state', '/api/testing/logs']) assert.equal((await call(path, { token })).status, 401, path);
+    for (const path of ['/api/admin/contacts', '/api/admin/analytics', '/api/testing/state', '/api/testing/logs', '/api/testing/memory', `/api/testing/memory/${'a'.repeat(64)}`]) assert.equal((await call(path, { token })).status, 401, path);
   }
   assert.equal((await call(`/robot/${page}/api/chats`)).status, 401);  // another kind of permission
 });
@@ -159,6 +159,50 @@ test('logs stay readable while the robot is off', async () => {
   assert.deepEqual((await call('/api/testing/logs')).value.logs.map((l) => l.name), [name]);
   assert.equal((await call(`/api/testing/logs/${encodeURIComponent(name)}`)).value.text, text);
 });
+const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'), sha = (data) => crypto.createHash('sha256').update(data).digest('hex');
+test('what Towbot knows stays there while it is off, and only that', async () => {
+  const other = Buffer.concat([GIF, Buffer.from('x')]), film = sha(GIF), known = { name: 'push-ball', layer: 'skill', learned: true, about: 'Push it.', status: 'proven', rooms: 2, runs: 3, tries: 4, film, drawn: 'run', best: { seconds: 9 }, room: 'Den', params: [{ name: 'distance', type: 'm', default: '0.5', x: 1 }, { type: 'm' }, 7] };
+  robot.send(JSON.stringify({ memory: [known, { name: '<b>', film }, { name: 'orbit', film: sha(other), drawn: 'library' }, { name: 'wave', film: '../x', layer: 'boss', about: 7, drawn: 'soon' }] }));
+  assert.deepEqual((await until(() => heard.find((m) => m.want_films))).want_films, [film, sha(other)]);
+  const script = Buffer.from('<script>'), send = (name, data) => robot.send(JSON.stringify({ film: name, gif: data.toString('base64') }));
+  send(film, other); send(sha(script), script); send(sha(other), other); send(film, GIF);
+  await until(() => robot.bufferedAmount === 0);
+  await new Promise((r) => setTimeout(r, 50));
+  robot.terminate();
+  const { items, updated } = (await call('/api/testing/memory')).value;
+  assert.deepEqual(items.map((i) => [i.name, i.layer, i.film, i.drawn]), [['push-ball', 'skill', film, 'run'], ['orbit', 'task', sha(other), 'library'], ['wave', 'task', null, 'soon']]);
+  assert.deepEqual(items.map((i) => i.params), [[{ name: 'distance', type: 'm', default: '0.5' }], [], []]);
+  assert.ok(updated && !('room' in items[0]) && items[0].best.seconds === 9 && items[2].about === '');
+  const reply = await fetch(`${base}/api/testing/memory/${film}`, { headers: { authorization: `Bearer ${page}` } });
+  assert.deepEqual([reply.headers.get('content-type'), Buffer.from(await reply.arrayBuffer())], ['image/gif', GIF]);
+  assert.equal((await call(`/api/testing/memory/${sha(script)}`)).status, 404);
+  robot = await plug();
+  robot.send(JSON.stringify({ memory: [{ name: 'orbit', film: sha(other) }] }));
+  await until(() => robot.bufferedAmount === 0);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual((await call('/api/testing/memory')).value.items.map((i) => i.name), ['orbit']);  // the other one is no longer known
+  assert.equal((await call(`/api/testing/memory/${film}`)).status, 404);
+  assert.equal(heard.some((m) => m.want_films), false);
+});
+test('rooms are kept as lines, names and notes', async () => {
+  const plan = { size: [6, 4], outline: [[0, 0], [6, 0], [6, 4], [0, 4]], openings: [[6, 1, 6, 2], ['x', 1, 2, 3]], seen: [[0, 0, 6]], cell: 0.1, looks: 5,
+    things: [{ at: [1, 1], shape: [[1, 1], [2, 1], [2, 2]] }, { shape: [[1, 1]] }, null], picture: 'no' };
+  const rug = { kind: 'floor', label: 'Rug: wheels slip', text: 'A thick rug', sure: false, at: [3, 2, 0, 1, 2], evidence: 'who was there' };
+  robot.send(JSON.stringify({ rooms: [{ name: 'Den', seen: 5, plan, robot: [1, 1, 0], notes: [rug, { text: 'By the door', at: [1e9, 0, 0, 1, 1], kind: 'boss' }, { kind: 'floor' }], chat: 'x' },
+    { name: 'Hall', plan: { size: [0, 1] }, robot: [1, 1, 1] }, { name: 5 }, null] }));
+  await until(() => robot.bufferedAmount === 0);
+  await new Promise((r) => setTimeout(r, 50));
+  const { rooms, items } = (await call('/api/testing/memory')).value;
+  assert.deepEqual(rooms, [
+    { name: 'Den', seen: 5, robot: [1, 1, 0], plan: { size: [6, 4], outline: plan.outline, openings: [[6, 1, 6, 2]], seen: [[0, 0, 6]], cell: 0.1, looks: 5, things: [[[1, 1], [2, 1], [2, 2]]] },
+      notes: [{ kind: 'floor', label: 'Rug: wheels slip', text: 'A thick rug', sure: false, at: [3, 2, 0, 1, 2] }, { kind: 'landmark', label: '', text: 'By the door', sure: false, at: null }] },
+    { name: 'Hall', seen: null, plan: null, robot: null, notes: [] }]);
+  assert.deepEqual(items.map((i) => i.name), ['orbit']);  // the other list stays
+});
+test('text is cut between whole characters', () => {
+  const [item] = require('./memory').clean([{ name: 'a', about: `\0${'x'.repeat(299)}😀y`, warning: 'a\ud83d' }]);
+  assert.deepEqual([item.about, item.warning], [`${'x'.repeat(299)}😀`, 'a']);
+});
 test('without any variables the built-in password shows things, and the fingerprint knows the robot', async () => {
   const { ADMIN_PASSWORD, CONTROL_PASSWORD, ROBOT_KEY } = process.env, print = require('./robot-key.json'), before = print.sha256;
   try {
@@ -195,6 +239,53 @@ test('with a database a log is read once, and again when it changes', async () =
     Object.assign(row, { hash: 'two', body: 'Saturday · 4 asks · no driving' });
     assert.equal((await store.list())[0].asks, 4);
     assert.deepEqual(read, [['x'], ['x']]);
+  } finally { pool.query = query; delete process.env.DATABASE_URL; }
+});
+test('a list survives a database that is away for a moment, and the newest one wins', async () => {
+  const { pool } = require('../db'), query = pool.query, rows = new Map(), film = sha(GIF);
+  let away = 1, tried = 0;
+  pool.query = async (text, values) => {
+    if (/^INSERT INTO testing_memory/.test(text)) {
+      tried += 1;
+      if (away-- > 0) throw new Error('no connection');
+      rows.set(values[0], { id: values[0], items: JSON.parse(values[1]), updated: new Date() });
+    }
+    return { rows: /^SELECT id, items/.test(text) ? [...rows.values()] : [] };
+  };
+  process.env.DATABASE_URL = 'pretend';
+  try {
+    robot.send(JSON.stringify({ memory: [{ name: 'orbit', film }] }));
+    robot.send(JSON.stringify({ rooms: [{ name: 'Den' }] }));
+    await until(() => rows.has(1) && rows.has(2) && heard.some((m) => m.want_films));
+    assert.equal(tried, 3);
+    assert.deepEqual((await call('/api/testing/memory')).value.rooms.map((r) => r.name), ['Den']);
+    away = 1;
+    robot.send(JSON.stringify({ memory: [{ name: 'old' }] }));
+    await until(() => tried === 4);
+    robot.send(JSON.stringify({ memory: [{ name: 'new' }] }));
+    await until(() => tried === 5);
+    await new Promise((r) => setTimeout(r, 1300));  // the older one doesn't come back
+    assert.deepEqual([rows.get(1).items.map((i) => i.name), tried], [['new'], 5]);
+  } finally { pool.query = query; delete process.env.DATABASE_URL; }
+});
+test('a list is written down even after a long time without the database', async (t) => {
+  const { pool } = require('../db'), query = pool.query, waits = [];
+  let away = 9, kept = null;
+  const wait = global.setTimeout;
+  t.mock.method(global, 'setTimeout', (done, ms, ...more) => (ms >= 1000 ? (waits.push(ms), wait(done, 0)) : wait(done, ms, ...more)));
+  pool.query = async (text, values) => {
+    if (/^INSERT INTO testing_memory/.test(text)) {
+      if (away-- > 0) throw new Error('no connection');
+      kept = JSON.parse(values[1]);
+    }
+    return { rows: [] };
+  };
+  process.env.DATABASE_URL = 'pretend';
+  try {
+    robot.send(JSON.stringify({ rooms: [{ name: 'Den' }] }));
+    await until(() => kept);
+    assert.equal(kept[0].name, 'Den');
+    assert.deepEqual(waits.filter((ms) => ms !== 5000).slice(-5), [256000, 300000, 300000, 300000, 300000]);
   } finally { pool.query = query; delete process.env.DATABASE_URL; }
 });
 test('only the robot with the right key can be the robot', async () => {
