@@ -26,6 +26,9 @@ The robot opens one connection to this server (`services/website.py` in the towb
 `backend/testing/` checks the passwords and passes requests on. Logs are copied to the table `testing_logs`, so they can be read
 while the robot is off. Tests: `cd backend && npm test`.
 
+The Live tab is the robot's own page. Its Live view switches between what the LiDAR sees now and the SLAM map
+(`rax/services/dashboard/static/live.mjs` in the towbot repository). Only the placeholder for a robot that is off is made here.
+
 The Memory tab has two parts. The robot works both out by itself and sends them, so nothing here has to be edited when it learns something:
 
 - **Skills:** primitives, skills and tasks that Towbot can use again, once they have worked on the robot (`services/memory.py` in the towbot

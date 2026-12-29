@@ -152,6 +152,7 @@ export default function Testing() {
 
 const CAMERA = 'M15 10l5-3v10l-5-3M4 6h9a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2zM3 3l18 18';
 const LIDAR = 'M12 12h.01M8 8a5.7 5.7 0 000 8M16 8a5.7 5.7 0 010 8M5 5a9.9 9.9 0 000 14M19 5a9.9 9.9 0 010 14M3 3l18 18';
+const MAP = 'M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14M3 3l18 18';
 const SYSTEM = 'M9 4h6a5 5 0 015 5v6a5 5 0 01-5 5H9a5 5 0 01-5-5V9a5 5 0 015-5zM9 11v2M15 11v2M3 3l18 18';
 
 /** Stands where something of the robot is shown while there is no robot. */
@@ -161,6 +162,22 @@ const Missing = ({ icon, text, className = '' }) => (
   </div>
 );
 
+/** From above: the LiDAR or the SLAM map, the same switch as on the robot's own page. */
+function EmptyAbove() {
+  const [map, setMap] = useState(false);
+  return (
+    <>
+      <div role="group" aria-label="View from above" className="flex gap-0.5 p-0.5 rounded-lg bg-slate-100 dark:bg-slate-800">
+        {[[false, 'LiDAR'], [true, 'SLAM map']].map(([value, name]) => (
+          <button key={name} type="button" aria-pressed={map === value} onClick={() => setMap(value)}
+            className={`flex-1 rounded-md px-3 py-1.5 text-sm ${FOCUS} ${map === value ? 'font-semibold bg-white dark:bg-slate-900 shadow-sm' : SOFT}`}>{name}</button>
+        ))}
+      </div>
+      <Missing icon={map ? MAP : LIDAR} text={map ? 'No SLAM map' : 'No LiDAR feed'} className="aspect-square" />
+    </>
+  );
+}
+
 /** The Live tab without a robot: the same places as on the robot's own page. */
 const EmptyLive = ({ title, go }) => (
   <div className="h-full overflow-auto lg:overflow-hidden grid lg:grid-cols-[minmax(0,1fr)_20rem]">
@@ -169,7 +186,7 @@ const EmptyLive = ({ title, go }) => (
         <div className="max-w-sm">
           <span className={`inline-block mb-3 ${SOFT}`}><Icon path={SYSTEM} className="w-10 h-10" /></span>
           <h2 className="font-semibold">{title}</h2>
-          <p className={`mt-1 mb-5 text-sm ${SOFT}`}>Towbot may be off or without internet. The chat, camera and LiDAR appear here by themselves when it connects.</p>
+          <p className={`mt-1 mb-5 text-sm ${SOFT}`}>Towbot may be off or without internet. The chat, camera, LiDAR and map appear here by themselves when it connects.</p>
           <button type="button" onClick={() => go('logs')} className={PLAIN}>Read the logs</button>
         </div>
       </div>
@@ -181,7 +198,7 @@ const EmptyLive = ({ title, go }) => (
     <div className={`p-4 space-y-3 border-t lg:border-t-0 lg:border-l ${LINE} bg-white dark:bg-slate-900 lg:overflow-auto`}>
       <h2 className="text-sm font-semibold">Live view</h2>
       <Missing icon={CAMERA} text="No camera feed" className="aspect-[4/3]" />
-      <Missing icon={LIDAR} text="No LiDAR feed" className="aspect-square" />
+      <EmptyAbove />
       <p className={`text-sm ${SOFT}`}>Ultrasonic: no signal</p>
     </div>
   </div>
