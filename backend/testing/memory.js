@@ -4,7 +4,7 @@
 const crypto = require('crypto');
 const { pool } = require('../db');
 
-const SHA = /^[0-9a-f]{64}$/, NAME = /^[a-z0-9][a-z0-9-]{0,60}$/;
+const SHA = /^[0-9a-f]{64}$/, NAME = /^[a-z0-9][a-z0-9-]{0,60}$/, ROOM = /^[a-z0-9][a-z0-9_-]{0,79}$/;
 const LAYERS = ['task', 'skill', 'primitive'], STATUSES = ['proven', 'one_room', 'no_known_room', 'used'], DRAWN = ['run', 'library', 'soon'];
 const NOTES = ['landmark', 'floor', 'tight_spot', 'user'];
 const MOST = 500, LONGEST = 1 << 20;  // entries, and bytes of a drawing
@@ -22,9 +22,6 @@ const number = (value) => (Number.isFinite(value) ? value : null);
 // PostgreSQL takes no \0 and no half of a character, so it is cut between whole ones.
 const text = (value, most) => (typeof value === 'string' ? Array.from(value.replace(/\0|\p{Surrogate}/gu, '')).slice(0, most).join('') : '');
 const some = (value, most) => (Array.isArray(value) ? value.slice(0, most) : []);
-/** So many numbers, or null. Metres and radians: nothing in a home is larger than 100. */
-const numbers = (value, count) => (Array.isArray(value) && value.length === count && value.every((v) => Number.isFinite(v) && Math.abs(v) <= 100) ? value : null);
-const rows = (value, most, count) => some(value, most).map((row) => numbers(row, count)).filter(Boolean);
 const fits = (pattern, value) => typeof value === 'string' && pattern.test(value);
 const among = (values, value, other) => (values.includes(value) ? value : other);
 
@@ -43,27 +40,14 @@ function clean(items) {
   });
 }
 
-function cleanPlan(plan) {
-  const size = numbers(plan?.size, 2), outline = rows(plan?.outline, 40, 2);
-  if (!size || Math.min(...size) <= 0 || outline.length < 3) return null;
-  return {
-    size, outline, openings: rows(plan.openings, 30, 4), seen: rows(plan.seen, 4000, 3), cell: number(plan.cell) || 0.1, looks: number(plan.looks),
-    things: some(plan.things, 100).map((thing) => rows(thing?.shape, 60, 2)).filter((shape) => shape.length > 2),
-  };
-}
-
-/** The same for rooms: names, notes and lines on a plan. */
+/** The same for rooms: names and notes. Where they are is with each map (environments.js). */
 function cleanRooms(rooms) {
-  return some(rooms, 60).filter((room) => text(room?.name, 80)).map((room) => {
-    const plan = cleanPlan(room.plan);
-    return {
-      name: text(room.name, 80), seen: number(room.seen), plan, robot: plan && numbers(room.robot, 3),
-      notes: some(room.notes, 60).filter((note) => text(note?.text, 300)).map((note) => ({
-        kind: among(NOTES, note.kind, 'landmark'), label: text(note.label, 40), text: text(note.text, 300), sure: note.sure === true,
-        at: plan && numbers(note.at, 5),
-      })),
-    };
-  });
+  return some(rooms, 60).filter((room) => text(room?.name, 80)).map((room) => ({
+    id: fits(ROOM, room.id) ? room.id : null, name: text(room.name, 80), aliases: some(room.aliases, 10).map((name) => text(name, 80)).filter(Boolean), seen: number(room.seen),
+    notes: some(room.notes, 60).filter((note) => text(note?.text, 300)).map((note) => ({
+      kind: among(NOTES, note.kind, 'landmark'), label: text(note.label, 40), text: text(note.text, 300), sure: note.sure === true,
+    })),
+  }));
 }
 
 let queue = Promise.resolve();
@@ -127,4 +111,4 @@ async function film(sha) {
   return (await pool.query('SELECT gif FROM testing_films WHERE sha = $1', [sha])).rows[0]?.gif ?? null;
 }
 
-module.exports = { clean, cleanRooms, save, saveRooms, read, saveFilm, film };
+module.exports = { ROOM, clean, cleanRooms, save, saveRooms, read, saveFilm, film };
