@@ -1,6 +1,7 @@
 // /api/testing/… for the page, and /robot/<token>/… for the robot's own pages inside it.
 const express = require('express');
 const access = require('./access');
+const environments = require('./environments');
 const logs = require('./logs');
 const memory = require('./memory');
 const robot = require('./robot');
@@ -42,6 +43,14 @@ api.get('/memory/:sha', async (req, res, next) => {
     const gif = await memory.film(req.params.sha);
     if (!gif) return void res.status(404).json({ error: 'No such drawing' });
     res.set({ 'Content-Type': 'image/gif', 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' }).send(gif);
+  } catch (error) { next(error); }
+});
+api.get('/environments', async (req, res, next) => { try { res.json({ environments: await environments.list() }); } catch (error) { next(error); } });
+api.get('/environments/:id/:what', async (req, res, next) => {
+  try {
+    const file = await environments.file(req.params.id, req.params.what);
+    if (!file) return void res.status(404).json({ error: 'No such map' });
+    res.set({ 'Content-Type': req.params.what === 'map' ? 'image/png' : 'application/octet-stream', 'Cache-Control': 'private, no-cache', 'X-Content-Type-Options': 'nosniff' }).send(file);
   } catch (error) { next(error); }
 });
 

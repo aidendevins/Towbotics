@@ -56,7 +56,7 @@ after(() => { robot.terminate(); server.close(); server.closeAllConnections(); }
 
 test('without the password nothing is shown', async () => {
   for (const token of [null, '0612', 'a.b', `${page}x`, page.replace(/^./, 'x')]) {
-    for (const path of ['/api/admin/contacts', '/api/admin/analytics', '/api/testing/state', '/api/testing/logs', '/api/testing/memory', `/api/testing/memory/${'a'.repeat(64)}`]) assert.equal((await call(path, { token })).status, 401, path);
+    for (const path of ['/api/admin/contacts', '/api/admin/analytics', '/api/testing/state', '/api/testing/logs', '/api/testing/environments', '/api/testing/environments/20261230T041756Z-f1de1d53/map', '/api/testing/memory', `/api/testing/memory/${'a'.repeat(64)}`]) assert.equal((await call(path, { token })).status, 401, path);
   }
   assert.equal((await call(`/robot/${page}/api/chats`)).status, 401);  // another kind of permission
 });
@@ -198,6 +198,29 @@ test('rooms are kept as lines, names and notes', async () => {
       notes: [{ kind: 'floor', label: 'Rug: wheels slip', text: 'A thick rug', sure: false, at: [3, 2, 0, 1, 2] }, { kind: 'landmark', label: '', text: 'By the door', sure: false, at: null }] },
     { name: 'Hall', seen: null, plan: null, robot: null, notes: [] }]);
   assert.deepEqual(items.map((i) => i.name), ['orbit']);  // the other list stays
+});
+test('the maps of earlier runs stay there while Towbot is off, also when it has forgotten them', async () => {
+  const PNG = Buffer.from('89504e470d0a1a0a00', 'hex'), scan = Buffer.concat([Buffer.from([1, 0, 0, 0]), Buffer.alloc(13)]);
+  const about = (id, n) => ({ id, n, began: 5, saved: 9, cell: 0.05, size: [490, 519], origin: [-5, -10], at: [1, 2, 3], area: 137.3, secret: 1 });
+  const [old, now] = ['20261229T041756Z-aaaaaaaa', '20261230T041756Z-bbbbbbbb'], [one, two] = ['1'.repeat(16), '2'.repeat(16)];
+  const send = (value, map = PNG, points = null) => robot.send(JSON.stringify({ environment: value, map: map.toString('base64'), scan: points && points.toString('base64') }));
+  const wanted = async () => { const said = await until(() => heard.find((m) => m.want_environments)); heard = heard.filter((m) => m !== said); return said.want_environments; };
+  const listed = async () => (await call('/api/testing/environments')).value.environments;
+  robot.send(JSON.stringify({ environments: { [old]: one, [now]: one, '../x': one, [`${now}x`]: one } }));
+  assert.deepEqual(await wanted(), [now, old]);
+  send(about('../x', one)); send(about(now, one), Buffer.from('<script>')); send({ ...about(now, one), size: [1e9, 1] });
+  send(about(old, one), PNG, scan); send(about(now, one), PNG, scan.subarray(0, 12));
+  for (let i = 0; i < 100 && (await listed()).length < 2; i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual((await listed()).map((e) => [e.id, e.points, e.secret]), [[now, 0, undefined], [old, 1, undefined]]);
+  robot.send(JSON.stringify({ environments: { [now]: two } }));  // it has grown, and the old one is gone from the robot
+  assert.deepEqual(await wanted(), [now]);
+  robot.close();
+  assert.equal((await listed()).length, 2);
+  const get = (path) => fetch(`${base}/api/testing/environments/${path}`, { headers: { authorization: `Bearer ${page}` } });
+  const map = await get(`${old}/map`);
+  assert.deepEqual([map.headers.get('content-type'), Buffer.from(await map.arrayBuffer())], ['image/png', PNG]);
+  assert.deepEqual(Buffer.from(await (await get(`${old}/scan`)).arrayBuffer()), scan);
+  for (const path of [`${now}/scan`, `${old}/about`, `${old.replace('a', 'b')}/map`]) assert.equal((await get(path)).status, 404, path);
 });
 test('text is cut between whole characters', () => {
   const [item] = require('./memory').clean([{ name: 'a', about: `\0${'x'.repeat(299)}😀y`, warning: 'a\ud83d' }]);

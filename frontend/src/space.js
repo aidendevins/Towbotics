@@ -1,0 +1,306 @@
+// A copy of rax/services/dashboard/static/space.mjs in the towbot repository, so that saved maps can be seen while the robot is off.
+// Change it there first, then copy it here.
+// The map in three dimensions: a small drawing program for WebGL, and what it draws. The page brings everything itself, so no library.
+// Coordinates are those of the map: metres, x ahead and y left when the map began, z up from the floor.
+
+const WALL = 0.9;                 // metres that walls are drawn high: low enough to look into the rooms from above
+const TOP = [0.80, 0.84, 0.90], SIDE = [0.52, 0.58, 0.67], FLOOR = [0.17, 0.22, 0.29], ROBOT = [0.43, 0.63, 1];
+const FLOATS = 9;                 // of a corner: place, direction of its face, colour
+
+// ----- shapes, as data -------------------------------------------------------------------------------
+/** A box standing at (x, y, z), turned by yaw. [ahead, left, up] are its sizes, and z is its underside. */
+export function box(out, [x, y, z], [ahead, left, up], yaw, colour, top = colour) {
+  const cos = Math.cos(yaw), sin = Math.sin(yaw), a = ahead / 2, l = left / 2;
+  const corner = (i, j, k) => [x + cos * i * a - sin * j * l, y + sin * i * a + cos * j * l, z + k * up];
+  const face = (corners, normal, tint) => {
+    const n = [cos * normal[0] - sin * normal[1], sin * normal[0] + cos * normal[1], normal[2]];
+    for (const c of [0, 1, 2, 0, 2, 3]) out.push(...corner(...corners[c]), ...n, ...tint);
+  };
+  face([[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]], [0, 0, 1], top);
+  face([[1, -1, 0], [1, 1, 0], [1, 1, 1], [1, -1, 1]], [1, 0, 0], colour);
+  face([[-1, 1, 0], [-1, -1, 0], [-1, -1, 1], [-1, 1, 1]], [-1, 0, 0], colour);
+  face([[1, 1, 0], [-1, 1, 0], [-1, 1, 1], [1, 1, 1]], [0, 1, 0], colour);
+  face([[-1, -1, 0], [1, -1, 0], [1, -1, 1], [-1, -1, 1]], [0, -1, 0], colour);
+  return out;
+}
+
+/**
+ * The walls and the floor of a map from its picture, as few long boxes: [{x, y, ahead, left}].
+ * pixels: red, green, blue, alpha of each. The picture is drawn with x up and y to the left (chart() in services/live_view.py).
+ */
+export function pieces(pixels, wide, high, { cell, origin }) {
+  const kind = (row, column) => { const at = 4 * (row * wide + column); return pixels[at + 3] < 128 ? 0 : pixels[at] > 128 ? 2 : 1; };
+  const found = { walls: [], floor: [] };
+  let open = new Map();
+  for (let row = 0; row <= high; row++) {
+    const next = new Map();
+    for (let column = 0; row < high && column < wide;) {
+      const what = kind(row, column), from = column;
+      while (column < wide && kind(row, column) === what) column++;
+      if (!what) continue;
+      const key = `${what}:${from}:${column}`, one = open.get(key) || { what, from, to: column, first: row };  // as in the row above: one piece
+      one.last = row;
+      next.set(key, one);
+      open.delete(key);
+    }
+    for (const { what, from, to, first, last } of open.values()) {
+      found[what === 2 ? 'walls' : 'floor'].push({ x: origin[0] + (high - (first + last + 1) / 2) * cell, y: origin[1] + (wide - (from + to) / 2) * cell,
+        ahead: (last - first + 1) * cell, left: (to - from) * cell });
+    }
+    open = next;
+  }
+  return found;
+}
+
+/** The floor alone. It lies a little low, so that it doesn't flicker through the floor of the scan. */
+export function ground({ floor }) {
+  const out = [];
+  for (const { x, y, ahead, left } of floor) box(out, [x, y, -0.07], [ahead, left, 0.02], 0, FLOOR);
+  return out;
+}
+
+export function standing({ walls }, up = WALL) {
+  const out = [];
+  for (const { x, y, ahead, left } of walls) box(out, [x, y, 0], [ahead, left, up], 0, SIDE, TOP);
+  return out;
+}
+
+export function robot([x, y, yaw], body) {
+  const long = body.front + body.rear, middle = (body.front - body.rear) / 2, at = (a) => [x + Math.cos(yaw) * a, y + Math.sin(yaw) * a];
+  const out = box([], [...at(middle), 0.05], [long, 2 * body.half, 0.12], yaw, ROBOT);
+  box(out, [...at(0), 0.17], [0.09, 0.09, 0.05], yaw, [0.1, 0.12, 0.15]);
+  return box(out, [...at(body.front - 0.05), 0.17], [0.06, 0.24, 0.05], yaw, [1, 0.71, 0.18]);  // which end is the front
+}
+
+// ----- things that Towbot recognised, as simple models ------------------------------------------------
+const WOOD = [0.62, 0.44, 0.29], CLOTH = [0.42, 0.52, 0.68], WHITE = [0.86, 0.88, 0.9], DARK = [0.2, 0.22, 0.26], GREEN = [0.32, 0.58, 0.35], STONE = [0.66, 0.67, 0.7];
+const legs = (thick, up, inset = 0.5 - thick / 2) => [[inset, inset], [inset, -inset], [-inset, inset], [-inset, -inset]].map(([a, l]) => [a, l, 0, thick, thick, up, 'leg']);
+
+/** Of each kind: the words that name it, its usual height, its colour, and its parts [ahead, left, up, ahead, left, up], as shares of its size. */
+export const KINDS = {
+  chair: [/chair|stool|seat/, 0.9, WOOD, [...legs(0.1, 0.45), [0, 0, 0.45, 1, 1, 0.07], [0.45, 0, 0.5, 0.1, 1, 0.5]]],
+  sofa: [/couch|sofa|settee|loveseat/, 0.8, CLOTH, [[0, 0, 0.05, 1, 1, 0.45], [0.4, 0, 0.5, 0.2, 1, 0.5], [0, 0.46, 0.5, 1, 0.08, 0.22], [0, -0.46, 0.5, 1, 0.08, 0.22]]],
+  bed: [/\bbed\b|mattress/, 0.6, WHITE, [[0, 0, 0, 1, 1, 0.35, WOOD], [0, 0, 0.35, 0.98, 0.98, 0.35], [0.4, 0, 0.7, 0.16, 0.8, 0.15], [0.49, 0, 0, 0.03, 1, 1, WOOD]]],
+  table: [/table|desk/, 0.74, WOOD, [...legs(0.07, 0.94), [0, 0, 0.94, 1, 1, 0.06]]],
+  island: [/island|counter|cabinet|dresser|sideboard|drawer|buffet/, 0.92, WOOD, [[0, 0, 0, 0.94, 0.94, 0.94], [0, 0, 0.94, 1, 1, 0.06, STONE]]],
+  shelf: [/shel(f|ves)|bookcase|bookshelf|wardrobe|closet/, 1.8, WOOD, [[0, 0.48, 0, 1, 0.04, 1], [0, -0.48, 0, 1, 0.04, 1], ...[0, 0.25, 0.5, 0.75, 0.97].map((up) => [0, 0, up, 1, 1, 0.03])]],
+  fridge: [/fridge|refrigerator|freezer|oven|stove|washer|dryer|dishwasher/, 1.6, WHITE, [[0, 0, 0, 1, 1, 1], [-0.52, 0.35, 0.3, 0.04, 0.04, 0.4, DARK]]],
+  screen: [/\btv\b|television|monitor|screen/, 1.2, DARK, [[0, 0, 0, 1, 0.4, 0.05], [0, 0, 0.05, 0.2, 0.06, 0.35], [0, 0, 0.4, 0.2, 1, 0.6]]],
+  plant: [/plant|tree|flower/, 1.1, GREEN, [[0, 0, 0, 0.5, 0.5, 0.3, WOOD], [0, 0, 0.3, 0.1, 0.1, 0.2, WOOD], [0, 0, 0.45, 0.9, 0.9, 0.3], [0, 0, 0.75, 0.6, 0.6, 0.25]]],
+  lamp: [/lamp|light/, 1.5, WHITE, [[0, 0, 0, 0.7, 0.7, 0.03, DARK], [0, 0, 0.03, 0.12, 0.12, 0.75, DARK], [0, 0, 0.78, 1, 1, 0.22]]],
+  stairs: [/stair|\bsteps?\b/, 0.7, WOOD, [0, 1, 2, 3].map((n) => [-0.375 + n * 0.25, 0, 0, 0.25, 1, (n + 1) / 4])],
+  door: [/\bdoor\b/, 2, WOOD, [[0, 0, 0, 1, 1, 1]]],
+  flat: [/rug|carpet|\bmat\b|cable|cord|sill|threshold|wire|tile|hose/, 0.03, [0.7, 0.4, 0.42], [[0, 0, 0, 1, 1, 1]]],
+  box: [/./, 0.5, [0.72, 0.6, 0.42], [[0, 0, 0, 1, 1, 1]]],
+};
+
+/** The kind of a thing by its name; a box for whatever has no model. */
+export const kindOf = (label) => Object.keys(KINDS).find((kind) => KINDS[kind][0].test(String(label || ' ').toLowerCase())) || 'box';
+
+/** The model of {label, at: [x, y, yaw], size: [ahead, left]}. */
+export function model(thing, chosen = false) {
+  const [, up, colour, parts] = KINDS[kindOf(thing.label)], [x, y, yaw] = thing.at, [ahead, left] = thing.size, out = [];
+  const cos = Math.cos(yaw), sin = Math.sin(yaw), glow = (c) => (chosen ? c.map((v, i) => Math.min(1, v * 0.55 + [0.55, 0.4, 0.05][i])) : c);
+  for (const [a, l, z, pa, pl, pz, tint] of parts) {
+    const da = a * ahead, dl = l * left;
+    box(out, [x + cos * da - sin * dl, y + sin * da + cos * dl, z * up], [pa * ahead, pl * left, pz * up], yaw, glow(Array.isArray(tint) ? tint : colour));
+  }
+  return out;
+}
+
+/** The points of the depth camera's scan: {size, places, colours} for the drawing. See services/scan3d.py for the format. */
+export function cloud(buffer) {
+  const [count, cell] = [new Uint32Array(buffer, 0, 1)[0], new Float32Array(buffer, 4, 1)[0]];
+  if (buffer.byteLength !== 8 + 9 * count) throw new Error('not a scan');
+  const cells = new Int16Array(buffer, 8, 3 * count), places = new Float32Array(3 * count);
+  for (let i = 0; i < places.length; i++) places[i] = (cells[i] + 0.5) * cell;
+  return { count, cell, places, colours: new Uint8Array(buffer, 8 + 6 * count, 3 * count) };
+}
+
+// ----- looking at it ----------------------------------------------------------------------------------
+/** 4 × 4 matrix, columns first, from the eye that looks from `distance` at `middle`: turn round it, tilt above the floor (radians). */
+export function eye({ middle, distance, turn, tilt }, across) {
+  const ct = Math.cos(turn), st = Math.sin(turn), ci = Math.cos(tilt), si = Math.sin(tilt), lens = 1 / Math.tan(0.4), near = 0.05, far = 200;
+  const right = [st, -ct, 0], up = [si * ct, si * st, ci], back = [-ci * ct, -ci * st, si];  // turn 0: x of the map points up in the picture
+  const from = [0, 1, 2].map((i) => middle[i] + back[i] * distance), dot = (a) => -(a[0] * from[0] + a[1] * from[1] + a[2] * from[2]);
+  const depth = (far + near) / (near - far), w = 2 * far * near / (near - far), out = [];
+  for (let i = 0; i < 3; i++) out.push(right[i] * lens / across, up[i] * lens, back[i] * depth, -back[i]);
+  out.push(dot(right) * lens / across, dot(up) * lens, dot(back) * depth + w, -dot(back));
+  return out;
+}
+
+/** Where the line of sight through (across, down), 0 to 1 of the picture, meets the floor: [x, y] or null. */
+export function floorAt(view, across, down, shape) {
+  const { middle, distance, turn, tilt } = view, ct = Math.cos(turn), st = Math.sin(turn), ci = Math.cos(tilt), si = Math.sin(tilt), wide = Math.tan(0.4);
+  const a = (2 * across - 1) * wide * shape, b = (1 - 2 * down) * wide;
+  const from = [middle[0] - ci * ct * distance, middle[1] - ci * st * distance, middle[2] + si * distance];
+  const to = [ci * ct + a * st + b * si * ct, ci * st - a * ct + b * si * st, -si + b * ci];
+  if (to[2] > -1e-3) return null;
+  const far = -from[2] / to[2];
+  return [from[0] + to[0] * far, from[1] + to[1] * far];
+}
+
+const SOLID = [`attribute vec3 place, normal, colour; uniform mat4 view; varying vec3 tint;
+void main() { gl_Position = view * vec4(place, 1.0); float light = 0.62 + 0.38 * max(0.0, dot(normal, normalize(vec3(-0.35, 0.5, 0.8)))); tint = colour * light; }`,
+`precision mediump float; varying vec3 tint; void main() { gl_FragColor = vec4(tint, 1.0); }`];
+const POINTS = [`attribute vec3 place, colour; uniform mat4 view; uniform float size; varying vec3 tint;
+void main() { gl_Position = view * vec4(place, 1.0); gl_PointSize = clamp(size / gl_Position.w, 1.0, 40.0); tint = colour; }`,
+`precision mediump float; varying vec3 tint; void main() { gl_FragColor = vec4(tint, 1.0); }`];
+
+/** Draws solids and points into a canvas, and lets one turn, move and enlarge the view. tap(across, down): somebody tapped there. */
+export class Space {
+  constructor(canvas, { tap = null, painted = null } = {}) {
+    Object.assign(this, { canvas, tap, painted, layers: new Map(), points: null, view: { middle: [0, 0, 0], distance: 8, turn: 0, tilt: 0.95 }, due: false });
+    canvas.style.touchAction = 'none';
+    canvas.addEventListener('webglcontextlost', (event) => { event.preventDefault(); this.gl = null; });
+    canvas.addEventListener('webglcontextrestored', () => { this.begin(); for (const layer of this.layers.values()) layer.new = true; if (this.points) this.points.new = true; this.draw(); });
+    this.begin();
+    this.listen();
+  }
+
+  begin() {
+    const gl = this.gl = this.canvas.getContext('webgl', { antialias: true });
+    if (!gl) return;
+    const program = ([vertex, fragment]) => {
+      const made = gl.createProgram();
+      for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+        const shader = gl.createShader(type);
+        gl.shaderSource(shader, source);
+        gl.compileShader(shader);
+        gl.attachShader(made, shader);
+      }
+      gl.linkProgram(made);
+      return made;
+    };
+    this.solid = program(SOLID);
+    this.dots = program(POINTS);
+    gl.enable(gl.DEPTH_TEST);
+    gl.clearColor(0.063, 0.082, 0.11, 1);
+  }
+
+  get works() { return Boolean(this.gl); }
+
+  /** What to draw under a name; null takes it away. */
+  put(name, numbers) {
+    const old = this.layers.get(name);
+    if (!numbers) { if (old?.buffer) this.gl?.deleteBuffer(old.buffer); this.layers.delete(name); } else this.layers.set(name, { ...old, numbers: new Float32Array(numbers), new: true });
+    this.draw();
+  }
+
+  putCloud(points) {
+    if (this.points?.place) { this.gl?.deleteBuffer(this.points.place); this.gl?.deleteBuffer(this.points.colour); }
+    this.points = points && { ...points, new: true };
+    this.draw();
+  }
+
+  /** Look at all of something: its corners [[x, y], [x, y]]. */
+  fit([[x0, y0], [x1, y1]]) {
+    Object.assign(this.view, { middle: [(x0 + x1) / 2, (y0 + y1) / 2, 0], distance: Math.max(3, 1.25 * Math.hypot(x1 - x0, y1 - y0)), turn: 0, tilt: 0.95 });
+    this.draw();
+  }
+
+  draw() {
+    if (this.due) return;
+    this.due = true;
+    requestAnimationFrame(() => { this.due = false; this.paint(); });
+  }
+
+  paint() {
+    const { gl, canvas } = this;
+    if (!gl || !canvas.clientWidth) return;
+    const wide = Math.round(canvas.clientWidth * Math.min(2, devicePixelRatio || 1)), high = Math.round(wide * canvas.clientHeight / canvas.clientWidth);
+    if (canvas.width !== wide || canvas.height !== high) [canvas.width, canvas.height] = [wide, high];
+    gl.viewport(0, 0, wide, high);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    const matrix = eye(this.view, wide / high);
+    const attribute = (program, name, size, type, normal, stride, offset) => {
+      const at = gl.getAttribLocation(program, name);
+      gl.enableVertexAttribArray(at);
+      gl.vertexAttribPointer(at, size, type, normal, stride, offset);
+    };
+    gl.useProgram(this.solid);
+    gl.uniformMatrix4fv(gl.getUniformLocation(this.solid, 'view'), false, matrix);
+    for (const layer of this.layers.values()) {
+      if (layer.new) {
+        layer.buffer = layer.buffer && gl.isBuffer(layer.buffer) ? layer.buffer : gl.createBuffer();
+        gl.bindBuffer(gl.ARRAY_BUFFER, layer.buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, layer.numbers, gl.STATIC_DRAW);
+        layer.new = false;
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, layer.buffer);
+      ['place', 'normal', 'colour'].forEach((name, i) => attribute(this.solid, name, 3, gl.FLOAT, false, 4 * FLOATS, 12 * i));
+      gl.drawArrays(gl.TRIANGLES, 0, layer.numbers.length / FLOATS);
+    }
+    const p = this.points;
+    if (p?.count) {
+      if (p.new) {
+        [p.place, p.colour] = [p.places, p.colours].map((data) => { const buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return buffer; });
+        p.new = false;
+      }
+      gl.useProgram(this.dots);
+      gl.uniformMatrix4fv(gl.getUniformLocation(this.dots, 'view'), false, matrix);
+      gl.uniform1f(gl.getUniformLocation(this.dots, 'size'), 1.35 * p.cell * high / (2 * Math.tan(0.4)));
+      gl.bindBuffer(gl.ARRAY_BUFFER, p.place);
+      attribute(this.dots, 'place', 3, gl.FLOAT, false, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, p.colour);
+      attribute(this.dots, 'colour', 3, gl.UNSIGNED_BYTE, true, 0, 0);
+      gl.drawArrays(gl.POINTS, 0, p.count);
+    }
+    this.painted?.();
+  }
+
+  // ----- hands ------------------------------------------------------------------------------------------
+  listen() {
+    const { canvas, view } = this, held = new Map();
+    let far = 0, last = null;
+    const middle = () => { const all = [...held.values()]; return [all.reduce((s, p) => s + p[0], 0) / all.length, all.reduce((s, p) => s + p[1], 0) / all.length]; };
+    const spread = () => { const [a, b] = [...held.values()]; return b ? Math.hypot(a[0] - b[0], a[1] - b[1]) : 0; };
+    const limits = () => { view.tilt = Math.max(0.08, Math.min(Math.PI / 2, view.tilt)); view.distance = Math.max(0.8, Math.min(80, view.distance)); this.draw(); };
+    const slide = (dx, dy) => {
+      const step = view.distance / canvas.clientHeight * 0.85, ct = Math.cos(view.turn), st = Math.sin(view.turn);
+      view.middle[0] += (-dx * st + dy * ct) * step;
+      view.middle[1] += (dx * ct + dy * st) * step;
+    };
+    canvas.addEventListener('pointerdown', (event) => {
+      canvas.setPointerCapture(event.pointerId);
+      held.set(event.pointerId, [event.clientX, event.clientY]);
+      if (held.size === 1) far = 0; else far = Infinity;
+      last = [middle(), spread()];
+    });
+    canvas.addEventListener('pointermove', (event) => {
+      if (!held.has(event.pointerId)) return;
+      held.set(event.pointerId, [event.clientX, event.clientY]);
+      const now = [middle(), spread()], dx = now[0][0] - last[0][0], dy = now[0][1] - last[0][1];
+      far += Math.hypot(dx, dy);
+      if (far < 5) return;
+      if (held.size > 1) {
+        slide(dx, dy);
+        if (now[1] && last[1]) view.distance *= last[1] / now[1];
+      } else if (event.shiftKey || event.buttons & 6) slide(dx, dy);
+      else { view.turn += dx * 0.008; view.tilt += dy * 0.006; }
+      last = now;
+      limits();
+    });
+    const release = (event) => {
+      if (!held.delete(event.pointerId)) return;
+      if (!held.size && far < 5 && event.type === 'pointerup') {
+        const frame = canvas.getBoundingClientRect();
+        this.tap?.((event.clientX - frame.left) / frame.width, (event.clientY - frame.top) / frame.height);
+      }
+      if (held.size) last = [middle(), spread()];
+    };
+    for (const name of ['pointerup', 'pointercancel']) canvas.addEventListener(name, release);
+    canvas.addEventListener('contextmenu', (event) => event.preventDefault());
+    canvas.addEventListener('wheel', (event) => { event.preventDefault(); view.distance *= Math.exp(Math.max(-60, Math.min(60, event.deltaY)) * 0.004); limits(); }, { passive: false });
+    canvas.addEventListener('keydown', (event) => {
+      const step = { ArrowLeft: ['turn', -0.12], ArrowRight: ['turn', 0.12], ArrowUp: ['tilt', 0.08], ArrowDown: ['tilt', -0.08] }[event.key];
+      if (step) view[step[0]] += step[1];
+      else if (event.key === '+' || event.key === '=') view.distance *= 0.88;
+      else if (event.key === '-') view.distance *= 1.14;
+      else return;
+      event.preventDefault();
+      limits();
+    });
+    new ResizeObserver(() => this.draw()).observe(canvas);
+  }
+}

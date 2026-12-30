@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API_URL, Login, auth, pageToken, sendPassword, signOut, signedIn } from './Login';
+import Environments, { forgetEnvironments } from './Environments';
 import RoomPlan, { MARKS } from './RoomPlan';
 import './index.css';
 
@@ -8,6 +9,7 @@ const CONTROL = 'towbotic.control';
 const TABS = [
   ['overview', 'Overview', 'M3 12l9-9 9 9M5 10v10h5v-6h4v6h5V10'],
   ['live', 'Live', 'M15 10l5-3v10l-5-3M4 6h9a2 2 0 012 2v8a2 2 0 01-2 2H4a2 2 0 01-2-2V8a2 2 0 012-2z'],
+  ['environments', 'Environments', 'M9 4L3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14'],
   ['manual', 'Manual control', 'M12 3v18M3 12h18M12 3L9 6M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3'],
   ['logs', 'Logs', 'M7 3h7l5 5v11a2 2 0 01-2 2H7a2 2 0 01-2-2V5a2 2 0 012-2zM14 3v5h5M9 13h6M9 17h6'],
   ['memory', 'Memory', 'M12 3l9 5-9 5-9-5zM3 12.5l9 5 9-5M3 17l9 5 9-5'],
@@ -53,6 +55,8 @@ export default function Testing() {
   const [open, setOpen] = useState(null);
   const [memory, setMemory] = useState(null);
   const [memoryProblem, setMemoryProblem] = useState('');
+  const [maps, setMaps] = useState(null);
+  const [mapsProblem, setMapsProblem] = useState('');
 
   const leave = useCallback(() => {
     signOut();
@@ -63,6 +67,8 @@ export default function Testing() {
     setOpen(null);
     setMemory(null);
     forgetFilms();
+    setMaps(null);
+    forgetEnvironments();
     setInside(false);
   }, []);
 
@@ -82,11 +88,13 @@ export default function Testing() {
     if (!inside) return undefined;
     const readLogs = () => ask('/logs').then((value) => { setLogs(value.logs); setLogsProblem(''); }).catch((e) => setLogsProblem(e.message));
     const readMemory = () => ask('/memory').then((value) => { setMemory(value); setMemoryProblem(''); }).catch((e) => setMemoryProblem(e.message));
+    const readMaps = () => ask('/environments').then((value) => { setMaps(value.environments); setMapsProblem(''); }).catch((e) => setMapsProblem(e.message));
     openFrame();
     look();
     readLogs();
     readMemory();
-    const timers = [setInterval(look, 5000), setInterval(readLogs, 30000), setInterval(readMemory, 30000)];
+    readMaps();
+    const timers = [setInterval(look, 5000), setInterval(readLogs, 30000), setInterval(readMemory, 30000), setInterval(readMaps, 30000)];
     return () => timers.forEach(clearInterval);
   }, [inside, look, openFrame]);
 
@@ -113,7 +121,7 @@ export default function Testing() {
             <button key={id} type="button" onClick={() => choose(id)} aria-current={tab === id ? 'page' : undefined} aria-label={name} title={small ? name : undefined}
               className={`flex-1 lg:flex-none flex flex-col lg:flex-row items-center lg:gap-3 gap-0.5 rounded-lg px-2 lg:px-2.5 py-1.5 lg:py-2 text-[11px] lg:text-sm font-medium whitespace-nowrap ${FOCUS} ${tab === id
                 ? 'bg-blue-50 text-blue-700 dark:bg-blue-500/15 dark:text-blue-300' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>
-              <Icon path={path} /><span className={small ? 'lg:hidden' : ''}>{name}</span>
+              <Icon path={path} /><span className={small ? 'lg:hidden' : ''}>{name.split(' ')[0]}<span className="hidden lg:inline">{name.slice(name.split(' ')[0].length)}</span></span>
             </button>
           ))}
         </nav>
@@ -141,6 +149,7 @@ export default function Testing() {
           <div className={`h-full ${tab === 'live' ? '' : 'hidden'}`}>
             {!online ? <EmptyLive title={waiting} go={choose} /> : frame && <iframe key={frame} title="Towbot" src={frame} className="block w-full h-full border-0" />}
           </div>
+          {tab === 'environments' && <Environments list={maps} problem={mapsProblem} />}
           {tab === 'manual' && <Manual online={online} waiting={waiting} allowed={Boolean(state?.control)} frame={frame} />}
           {tab === 'logs' && <Logs logs={logs} problem={logsProblem} open={open} show={show} close={() => setOpen(null)} />}
           {tab === 'memory' && <Memory memory={memory} problem={memoryProblem} />}

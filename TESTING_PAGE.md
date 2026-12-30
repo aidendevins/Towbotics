@@ -37,7 +37,12 @@ The Memory tab has two parts. The robot works both out by itself and sends them,
 - **Rooms:** a rough plan of each room that the user has named, drawn from the LiDAR, with obstacles, notes and where Towbot last stood in it
   (`services/room_maps.py`). `frontend/src/RoomPlan.jsx` draws it. No pictures of the camera are ever sent.
 
-They are kept in the tables `testing_memory` and `testing_films`, so they can be read while the robot is off. A list is always replaced as a
+The Environments tab shows the SLAM map of each time that Towbot's mapping began: flat, in 3D, and with the 3D scan if there was one.
+The robot keeps them (`services/environments.py`, the last 40) and sends new and changed ones every 5 minutes. Here the last 60 stay in the
+table `testing_environments`, also when the robot no longer has them. They are floor plans of the home, so the note on privacy below counts
+for them too. `frontend/src/space.js` is a copy from the towbot repository.
+
+What the Memory tab shows is kept in the tables `testing_memory` and `testing_films`, so they can be read while the robot is off. A list is always replaced as a
 whole, so what is no longer true goes away here too. **Anybody with the page password can see the names, plans and notes of the rooms.** The
 built-in password is in this public repository, so set `ADMIN_PASSWORD` on the server to keep them private.
 
