@@ -154,9 +154,13 @@ test('logs stay readable while the robot is off', async () => {
   assert.deepEqual((await until(() => heard.find((m) => m.want))).want, [name]);
   robot.send(JSON.stringify({ report: name, text }));
   robot.send(JSON.stringify({ report: '../../bad.md', text }));
+  const run = { id: '20261226T230000Z_chat_a1b2c3', title: 'See the living room', began: 100, ended: 400, working: 200, driving: null, plan: true, models: { 'claude-opus-5-5': { calls: 1, input: 2, output: 3, write: 4, read: 5 } } };
+  robot.send(JSON.stringify({ runs: { [name]: { ...run, secret: 1 }, '../../bad.md': run, '2026-12-26 1801 Backwards (a1b2c4).md': { ...run, ended: 1 } } }));
   await new Promise((r) => setTimeout(r, 50));
   robot.terminate();
-  assert.deepEqual((await call('/api/testing/logs')).value.logs.map((l) => l.name), [name]);
+  const { logs } = (await call('/api/testing/logs')).value;
+  assert.deepEqual(logs.map((l) => l.name), [name]);
+  assert.deepEqual(logs[0].run, run);
   assert.equal((await call(`/api/testing/logs/${encodeURIComponent(name)}`)).value.text, text);
 });
 const GIF = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'), sha = (data) => crypto.createHash('sha256').update(data).digest('hex');
@@ -227,7 +231,7 @@ test('the maps of earlier runs stay there while Towbot is off, also when it has 
   for (let i = 0; i < 100 && (await listed())[0].n !== two; i += 1) await new Promise((r) => setTimeout(r, 10));
   const [newer] = await listed();
   assert.deepEqual([newer.name, newer.number, newer.things.map((t) => t.label), Object.keys(newer.edits).length], ['Home, 1st floor', 2, ['Sofa'], 2]);
-  assert.deepEqual(newer.usage, { chats: 1, runs: [{ id: '2026_chat_1', title: 'A lap', began: 5, ended: 9, working: 3, driving: null, models: {} }], models: { 'claude-opus-5-5': { calls: 3, input: 1, output: 2, write: 3, read: 4 } } });
+  assert.deepEqual(newer.usage, { chats: 1, runs: [{ id: '2026_chat_1', title: 'A lap', began: 5, ended: 9, working: 3, driving: null, plan: false, models: {} }], models: { 'claude-opus-5-5': { calls: 3, input: 1, output: 2, write: 3, read: 4 } } });
   assert.deepEqual(Object.keys((await post(now, 'things', { restore: true }))[1].edits), [mine]);
   assert.deepEqual((await post(now, 'things', { id: mine, gone: true, ...place }))[1].edits, {});
   send(about(now, one)); for (let i = 0; i < 100 && (await listed())[0].n !== one; i += 1) await new Promise((r) => setTimeout(r, 10));

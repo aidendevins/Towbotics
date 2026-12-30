@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { API_URL, Login, auth, pageToken, sendPassword, signOut, signedIn } from './Login';
-import Environments, { forgetEnvironments } from './Environments';
+import Environments, { forgetEnvironments, lasting } from './Environments';
+import { cost, money, worthNote } from './prices';
 import RoomPlan, { MARKS } from './RoomPlan';
 import './index.css';
 
@@ -256,8 +257,12 @@ const dayOf = (file) => new Date(`${file.slice(0, 10)}T${file.slice(11, 13)}:${f
 
 function Overview({ state, logs, problem, go, show }) {
   const sum = (key) => (logs || []).reduce((total, log) => total + (log[key] || 0), 0);
+  const runs = (logs || []).map((log) => log.run).filter(Boolean), worth = (run) => cost(run)?.dollars || 0;
+  const total = (what) => runs.reduce((all, run) => all + what(run), 0), planned = runs.length > 0 && runs.every((run) => run.plan);
   const tiles = [
     ['Chats', logs && logs.length.toLocaleString(), logs && many(sum('asks'), 'request')],
+    ['Chat time', runs.length ? lasting(total((run) => run.ended - run.began)) : null, runs.length ? `Towbot worked ${lasting(total((run) => run.working || 0))}` : ''],
+    ['Claude usage', runs.length ? money(total(worth)) : null, planned ? 'API value, covered by your plan' : 'At API prices'],
     ['Distance driven', logs && `${sum('metres').toFixed(1)} m`, logs && many(sum('moves'), 'move')],
     ['Guard stops', logs && sum('stops').toLocaleString(), 'Moves stopped or refused'],
     ['Connection', state && (state.online ? 'Online' : 'Offline'), state?.online ? `Since ${new Date(state.since).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}` : 'Connects by itself'],
@@ -266,7 +271,7 @@ function Overview({ state, logs, problem, go, show }) {
   return (
     <div className="h-full overflow-auto">
       <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
-        <dl className="grid grid-cols-2 xl:grid-cols-4 gap-4">
+        <dl className="grid grid-cols-2 lg:grid-cols-3 gap-4">
           {tiles.map(([name, value, note]) => (
             <div key={name} className={`${CARD} p-4 sm:p-5`}>
               <dt className={`text-sm font-medium ${SOFT}`}>{name}</dt>
@@ -279,7 +284,7 @@ function Overview({ state, logs, problem, go, show }) {
           <div className={`flex flex-wrap items-center gap-3 px-4 sm:px-5 py-4 border-b ${LINE}`}>
             <div className="mr-auto">
               <h2 id="recent" className="font-semibold">Recent chats</h2>
-              <p className={`text-sm ${SOFT}`}>What Towbot was asked and how far it drove</p>
+              <p className={`text-sm ${SOFT}`}>What Towbot was asked, how long it took and how far it drove</p>
             </div>
             <button type="button" onClick={() => go('live')} className={PRIMARY}>Open live view</button>
           </div>
@@ -289,10 +294,12 @@ function Overview({ state, logs, problem, go, show }) {
               <thead className={`text-xs ${SOFT}`}>
                 <tr className={`border-b ${LINE}`}>
                   <th className="font-medium px-4 sm:px-5 py-3">Chat</th>
+                  <th className="font-medium px-3 py-3 text-right hidden md:table-cell">Chat time</th>
+                  <th className="font-medium px-3 py-3 text-right hidden md:table-cell">Claude usage</th>
                   <th className="font-medium px-3 py-3 text-right hidden md:table-cell">Requests</th>
                   <th className="font-medium px-3 py-3 text-right hidden md:table-cell">Moves</th>
                   <th className="font-medium px-3 py-3 text-right hidden md:table-cell">Guard stops</th>
-                  <th className="font-medium px-4 sm:px-5 py-3 w-28 sm:w-64">Distance</th>
+                  <th className="font-medium px-4 sm:px-5 py-3 w-28 sm:w-52">Distance</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -301,7 +308,13 @@ function Overview({ state, logs, problem, go, show }) {
                     <td className="px-4 sm:px-5 py-3">
                       <button type="button" onClick={() => show(log.name)} className={`text-left font-medium hover:text-blue-600 dark:hover:text-blue-400 ${FOCUS}`}>{nameOf(log.name)}</button>
                       <span className={`block ${SOFT}`}>{dayOf(log.name)}</span>
+                      {log.run && <span className={`block md:hidden ${SOFT}`}>{lasting(log.run.ended - log.run.began)}, {money(worth(log.run))}</span>}
                     </td>
+                    <td className="px-3 py-3 text-right whitespace-nowrap hidden md:table-cell">
+                      {log.run ? lasting(log.run.ended - log.run.began) : '–'}
+                      {log.run?.working != null && <span className={`block ${SOFT}`}>{lasting(log.run.working)} working</span>}
+                    </td>
+                    <td className="px-3 py-3 text-right tabular-nums hidden md:table-cell">{log.run ? money(worth(log.run)) : '–'}</td>
                     {['asks', 'moves', 'stops'].map((key) => <td key={key} className="px-3 py-3 text-right tabular-nums hidden md:table-cell">{log[key]}</td>)}
                     <td className="px-4 sm:px-5 py-3">
                       <span className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-3">
@@ -314,6 +327,7 @@ function Overview({ state, logs, problem, go, show }) {
               </tbody>
             </table>
           )}
+          {runs.length > 0 && <p className={`px-4 sm:px-5 py-3 border-t ${LINE} text-xs ${SOFT}`}>{worthNote(runs)}</p>}
         </section>
       </div>
     </div>

@@ -37,12 +37,16 @@ function tokens(value) {
   const parts = ['calls', 'input', 'output', 'write', 'read'], models = Object.entries(value && typeof value === 'object' ? value : {}).slice(0, 20);
   return Object.fromEntries(models.filter(([name, one]) => /^[a-z0-9][\w.:-]{0,59}$/.test(name) && parts.every((p) => count(one?.[p]))).map(([name, one]) => [name, Object.fromEntries(parts.map((p) => [p, one[p]]))]));
 }
-/** The chats while this map was made: {chats, models: tokens, runs: [{id, title, began, ended, working, driving (seconds or null), models}]}, or null. */
+const seconds = (v) => (count(v) ? v : null);
+/** A chat {id, title, began, ended, working, driving (seconds or null), plan (whether it ran on a Claude plan), models: tokens}, or null. */
+function run(value) {
+  if (!/^[\w-]{1,80}$/.test(String(value?.id)) || !count(value.began) || !count(value.ended) || value.ended < value.began) return null;
+  return { id: value.id, title: words(value.title, 80), began: value.began, ended: value.ended, working: seconds(value.working), driving: seconds(value.driving), plan: value.plan === true, models: tokens(value.models) };
+}
+/** The chats while this map was made: {chats, models: tokens, runs}, or null. */
 function usage(value) {
   if (!count(value?.chats)) return null;
-  const runs = (Array.isArray(value.runs) ? value.runs : []).slice(0, 40).filter((run) => /^[\w-]{1,80}$/.test(String(run?.id)) && count(run.began) && count(run.ended) && run.ended >= run.began);
-  const seconds = (v) => (count(v) ? v : null);
-  return { chats: value.chats, models: tokens(value.models), runs: runs.map((run) => ({ id: run.id, title: words(run.title, 80), began: run.began, ended: run.ended, working: seconds(run.working), driving: seconds(run.driving), models: tokens(run.models) })) };
+  return { chats: value.chats, models: tokens(value.models), runs: (Array.isArray(value.runs) ? value.runs : []).slice(0, 40).map(run).filter(Boolean) };
 }
 
 /** Only what the page shows, or null if it can't be shown. */
@@ -129,4 +133,4 @@ async function file(id, what) {
   return (await pool.query(`SELECT ${what} AS file FROM testing_environments WHERE id = $1`, [id])).rows[0]?.file ?? null;
 }
 
-module.exports = { clean, missing, save, list, file, rename, change };
+module.exports = { clean, run, missing, save, list, file, rename, change };

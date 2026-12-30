@@ -81,6 +81,8 @@ function hear(data, binary) {
     logs.missing(message.reports).then((want) => want.length && tell({ want })).catch((error) => console.error('[testing] logs:', error.message));
   } else if (message.report) {
     logs.save(message.report, message.text).catch((error) => console.error('[testing] logs:', error.message));
+  } else if (message.runs) {
+    remember('runs', () => logs.saveRuns(message.runs));
   } else if (message.memory) {
     remember('memory', async () => {
       const want = await memory.save(message.memory);

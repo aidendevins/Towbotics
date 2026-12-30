@@ -35,3 +35,8 @@ export function cost(usage) {
 }
 
 export const money = (dollars) => (dollars > 0 && dollars < 0.01 ? 'under $0.01' : dollars.toLocaleString('en-US', { style: 'currency', currency: 'USD' }));
+
+/** What the dollars mean for these chats: on a plan nobody pays them. */
+export const worthNote = (runs) => (runs.length && runs.every((r) => r.plan)
+  ? 'Claude usage is not a bill. These chats ran on your Claude plan, and this is what the same work would cost at API prices.'
+  : 'Claude usage is what the work costs at API prices. Chats that run on a Claude plan are covered by the plan.');

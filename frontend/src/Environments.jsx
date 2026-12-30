@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { API_URL, auth } from './Login';
-import { cost, money } from './prices';
+import { cost, money, worthNote } from './prices';
 import { Space, cloud, eye, floorAt, free, ground, model, pieces, robot, seenAt, standing, thingAt, tidy, unnamed } from './space';
 
 const LINE = 'border-slate-200 dark:border-slate-800';
@@ -144,7 +144,7 @@ function Solid({ one, view }) {
 
 const modelName = (id) => id.replace(/^claude-/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2').replace(/^./, (c) => c.toUpperCase());
 /** Seconds as people say them: 45 sec, 12 min, 1 h 5 min. */
-function lasting(seconds) {
+export function lasting(seconds) {
   if (seconds < 60) return `${Math.round(seconds)} sec`;
   const minutes = Math.round(seconds / 60);
   return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
@@ -175,12 +175,13 @@ function Chats({ one }) {
           })}
         </ul>
       )}
+      <p className={`mt-3 text-xs ${SOFT}`}>{worthNote(runs)}</p>
       <details className="mt-3">
         <summary className={`cursor-pointer text-xs ${SOFT} ${FOCUS}`}>How this is counted</summary>
         <ul className={`mt-2 space-y-1 text-xs ${SOFT}`}>
           <li>Chat time runs from the first message to the last thing Towbot did, breaks included. Working leaves out the time it waited for you, stood stopped or slept.</li>
           {all.rows.map((r) => <li key={r.model}>{modelName(r.model)}: {r.dollars === null ? 'price not known' : money(r.dollars)}, {r.calls.toLocaleString('en')} {r.calls === 1 ? 'call' : 'calls'}, {r.tokens.toLocaleString('en', { notation: 'compact' })} tokens</li>)}
-          <li>An estimate at Anthropic’s list prices for the API. If Towbot runs on a Claude plan, this is what the usage is worth, not a bill.{all.unknown ? ' Models without a known price are left out.' : ''}</li>
+          <li>Claude usage is an estimate at Anthropic’s list prices for the API.{all.unknown ? ' Models without a known price are left out.' : ''}</li>
         </ul>
       </details>
     </div>
