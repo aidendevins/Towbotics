@@ -207,11 +207,30 @@ test('the maps of earlier runs stay there while Towbot is off, also when it has 
   const wanted = async () => { const said = await until(() => heard.find((m) => m.want_environments)); heard = heard.filter((m) => m !== said); return said.want_environments; };
   const listed = async () => (await call('/api/testing/environments')).value.environments;
   robot.send(JSON.stringify({ environments: { [old]: one, [now]: one, '../x': one, [`${now}x`]: one } }));
-  assert.deepEqual(await wanted(), [now, old]);
+  assert.deepEqual(await wanted(), [old, now]);  // numbered as they come
   send(about('../x', one)); send(about(now, one), Buffer.from('<script>')); send({ ...about(now, one), size: [1e9, 1] });
   send(about(old, one), PNG, scan); send(about(now, one), PNG, scan.subarray(0, 12));
   for (let i = 0; i < 100 && (await listed()).length < 2; i += 1) await new Promise((r) => setTimeout(r, 10));
   assert.deepEqual((await listed()).map((e) => [e.id, e.points, e.secret]), [[now, 0, undefined], [old, 1, undefined]]);
+  const post = async (id, what, body, token = page) => { const reply = await call(`/api/testing/environments/${id}/${what}`, { token, body }); return [reply.status, reply.value?.environment]; };
+  const place = { at: [1, 2, 0.5], size: [2, 1] };
+  assert.deepEqual((await listed()).map((e) => [e.number, e.name]), [[2, ''], [1, '']]);
+  assert.equal((await post(now, 'name', { name: '  Home,\n 1st floor ' }))[1].name, 'Home, 1st floor');
+  const [, { edits }] = await post(now, 'things', { label: 'Coffee table', ...place }), [mine] = Object.keys(edits);
+  assert.deepEqual(edits[mine], { label: 'Coffee table', ...place });
+  assert.equal((await post(now, 'things', { id: mine, label: 'Desk', ...place }))[1].edits[mine].label, 'Desk');
+  await post(now, 'things', { id: `n${'a'.repeat(12)}`, gone: true, ...place });
+  for (const bad of [{ label: ' ', ...place }, { label: 'x', at: [1, 2], size: [1, 1] }, { label: 'x', at: [1, 2, 3], size: [1, -1] }, { id: '__proto__', label: 'x', ...place }, { id: `w${'0'.repeat(12)}`, label: 'x', ...place }]) assert.equal((await post(now, 'things', bad))[0], 400);
+  assert.equal((await post('20200101T000000Z-aaaaaaaa', 'name', { name: 'x' }))[0], 404);
+  assert.equal((await post(now, 'name', { name: 'x' }, null))[0], 401);
+  send({ ...about(now, two), usage: { chats: 1, models: { 'claude-opus-5-5': { calls: 3, input: 1, output: 2, write: 3, read: 4, x: 5 }, '<b>': { calls: 1, input: 1, output: 1, write: 1, read: 1 }, bad: { calls: -1 } } }, things: [{ id: `n${'a'.repeat(12)}`, label: 'Sofa', ...place }, { id: 'x', label: 'y', ...place }, { id: `n${'b'.repeat(12)}`, label: '', ...place }] });  // a newer state undoes none of it
+  for (let i = 0; i < 100 && (await listed())[0].n !== two; i += 1) await new Promise((r) => setTimeout(r, 10));
+  const [newer] = await listed();
+  assert.deepEqual([newer.name, newer.number, newer.things.map((t) => t.label), Object.keys(newer.edits).length], ['Home, 1st floor', 2, ['Sofa'], 2]);
+  assert.deepEqual(newer.usage, { chats: 1, models: { 'claude-opus-5-5': { calls: 3, input: 1, output: 2, write: 3, read: 4 } } });
+  assert.deepEqual(Object.keys((await post(now, 'things', { restore: true }))[1].edits), [mine]);
+  assert.deepEqual((await post(now, 'things', { id: mine, gone: true, ...place }))[1].edits, {});
+  send(about(now, one)); for (let i = 0; i < 100 && (await listed())[0].n !== one; i += 1) await new Promise((r) => setTimeout(r, 10));
   robot.send(JSON.stringify({ environments: { [now]: two } }));  // it has grown, and the old one is gone from the robot
   assert.deepEqual(await wanted(), [now]);
   robot.close();

@@ -1,13 +1,19 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { API_URL, auth } from './Login';
-import { Space, cloud, ground, pieces, robot, standing } from './space';
+import { cost, money } from './prices';
+import { Space, cloud, eye, floorAt, free, ground, model, pieces, robot, seenAt, standing, thingAt, tidy, unnamed } from './space';
 
 const LINE = 'border-slate-200 dark:border-slate-800';
 const CARD = `rounded-xl border ${LINE} bg-white dark:bg-slate-900 shadow-sm`;
 const SOFT = 'text-slate-500 dark:text-slate-400';
 const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600';
-const VIEWS = [['flat', 'Flat map'], ['walls', '3D map'], ['scan', '3D scan']];
+const VIEWS = [['clean', 'Clean view'], ['flat', 'Raw map'], ['walls', '3D map'], ['scan', '3D scan']];
 const BODY = { front: 0.229, rear: 0.229, half: 0.394 };  // metres from the LiDAR, as in the towbot repository
+const LOW = 0.35;  // metres that walls stand high in the clean view, so as not to hide the objects
+const FIELD = `rounded-lg border ${LINE} bg-white dark:bg-slate-950 px-3 py-2 text-base sm:text-sm ${FOCUS}`;
+const MAIN = `rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-2 text-sm font-semibold text-white disabled:opacity-40 ${FOCUS}`;
+const OTHER = `rounded-lg border ${LINE} hover:bg-slate-100 dark:hover:bg-slate-800 px-3 py-2 text-sm font-semibold disabled:opacity-40 ${FOCUS}`;
+const COMMON = ['Couch', 'Coffee table', 'Dining table', 'Chair', 'Desk', 'Bed', 'Kitchen island', 'Cabinet', 'Shelf', 'TV', 'Plant', 'Lamp', 'Fridge', 'Rug', 'Stairs', 'Wall'];
 const EDGE = 0.04;  // of the drawing, round the map
 
 const files = new Map();  // address -> what was read. The state of the map is part of the address
@@ -34,6 +40,17 @@ function useFile(one, what, wanted = true) {
   }, [key, wanted]);  // eslint-disable-line react-hooks/exhaustive-deps
   return found.key === key ? found : {};
 }
+
+async function send(one, what, body) {
+  const reply = await fetch(`${API_URL}/testing/environments/${one.id}/${what}`, { method: 'POST', headers: { ...auth(), 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+  const value = await reply.json().catch(() => ({}));
+  if (!reply.ok) throw new Error(value.error || 'That couldn’t be saved.');
+  return value.environment;
+}
+
+const called = (one) => one.name || `Environment ${one.number}`;
+/** What stands there, by Towbot and by the people here: {id, label, at, size, gone}. */
+const objects = (one) => Object.entries({ ...Object.fromEntries((one.things || []).map((t) => [t.id, t])), ...one.edits }).map(([id, t]) => ({ ...t, id }));
 
 const day = (seconds) => new Date(seconds * 1000).toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
 const time = (seconds) => new Date(seconds * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
@@ -125,10 +142,146 @@ function Solid({ one, view }) {
   );
 }
 
+const modelName = (id) => id.replace(/^claude-/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2').replace(/^./, (c) => c.toUpperCase());
+/** What Claude's work in the chats was worth while this map was made. */
+function Cost({ one }) {
+  const all = cost(one.usage);
+  if (!all) return null;
+  return (
+    <details className={`px-4 sm:px-5 py-3 border-t ${LINE} text-sm`}>
+      <summary className={`cursor-pointer ${FOCUS}`}><span className="font-semibold">Claude usage: about {money(all.dollars)}</span> <span className={SOFT}>for {all.chats} {all.chats === 1 ? 'chat' : 'chats'}, {all.calls.toLocaleString('en')} {all.calls === 1 ? 'call' : 'calls'}</span></summary>
+      <ul className="mt-2 space-y-1">
+        {all.rows.map((r) => <li key={r.model}>{modelName(r.model)}: {r.dollars === null ? 'price not known' : money(r.dollars)} <span className={SOFT}>({r.tokens.toLocaleString('en', { notation: 'compact' })} tokens)</span></li>)}
+      </ul>
+      <p className={`mt-2 text-xs ${SOFT}`}>An estimate at Anthropic’s list prices for the API. If Towbot runs on a Claude plan, this is what the usage is worth, not a bill.{all.unknown ? ' Models without a known price are left out of the total.' : ''}</p>
+    </details>
+  );
+}
+
+/** Asks for the name of an environment that has none, or changes it. */
+function Name({ one, names, onChange, onDone }) {
+  const [name, setName] = useState(one.name), [busy, setBusy] = useState(false), [problem, setProblem] = useState('');
+  const save = async (event) => {
+    event.preventDefault();
+    setBusy(true);
+    try { onChange(await send(one, 'name', { name })); onDone(); } catch (error) { setProblem(error.message); setBusy(false); }
+  };
+  return (
+    <form onSubmit={save} className={`px-4 sm:px-5 py-4 border-b ${LINE} bg-blue-50 dark:bg-blue-950/40 flex flex-wrap items-center gap-2`}>
+      <label htmlFor="environment-new-name" className="text-sm font-semibold mr-2">{one.name ? 'New name' : 'What is this place called?'}</label>
+      <input id="environment-new-name" value={name} onChange={(e) => setName(e.target.value)} maxLength={60} list="environment-names" autoComplete="off" placeholder="Home, first floor" className={`${FIELD} flex-1 min-w-48`} />
+      <datalist id="environment-names">{names.map((n) => <option key={n} value={n} />)}</datalist>
+      <button type="submit" disabled={busy || (!name.trim() && !one.name)} className={MAIN}>Save</button>
+      <button type="button" onClick={onDone} className={OTHER}>{one.name ? 'Cancel' : 'Not now'}</button>
+      {problem && <p role="alert" className="w-full text-sm text-red-600 dark:text-red-400">{problem}</p>}
+    </form>
+  );
+}
+
+/** The rooms with straight walls, and in them the objects: those that have a name, and grey blocks for whatever else stands there. */
+function Clean({ one, onChange }) {
+  const canvas = useRef(null), names = useRef(null), space = useRef(null), shown = useRef(''), tapped = useRef(null), placed = useRef([]);
+  const [works, setWorks] = useState(true), [draft, setDraft] = useState(null), [busy, setBusy] = useState(false), [trouble, setTrouble] = useState('');
+  const { file: map, problem } = useFile(one, 'map');
+  const found = useMemo(() => map && tidy(pixelsOf(map), map.width, map.height, one), [map]);  // eslint-disable-line react-hooks/exhaustive-deps
+  const chosen = draft?.of === one.id ? draft : null, all = useMemo(() => objects(one), [one]);
+  const named = [...all.filter((t) => !t.gone && t.id !== chosen?.id), ...(chosen?.at && (chosen.id || !chosen.block) ? [chosen] : [])];
+  const blocks = found ? free(found.blocks, all) : [], hidden = all.filter((t) => t.gone).length;
+  const pick = (value) => { setDraft(value && { ...value, of: one.id }); setTrouble(''); };
+
+  placed.current = named;
+  const label = () => {
+    const { clientWidth, clientHeight } = canvas.current || {}, spots = names.current?.children;
+    if (!clientWidth || spots.length !== placed.current.length) return;
+    const matrix = eye(space.current.view, clientWidth / clientHeight);
+    placed.current.forEach((t, i) => {
+      const spot = seenAt(matrix, [t.at[0], t.at[1], 0.6]);
+      spots[i].style.visibility = spot?.every((v) => v > 0.02 && v < 0.98) ? 'visible' : 'hidden';
+      if (spot) [spots[i].style.left, spots[i].style.top] = spot.map((v) => `${(100 * v).toFixed(2)}%`);
+    });
+  };
+  tapped.current = (across, down) => {
+    const place = floorAt(space.current.view, across, down, canvas.current.clientWidth / canvas.current.clientHeight);
+    if (!place || busy) return;
+    if (chosen?.placing) return void pick({ ...chosen, placing: false, at: [...place, chosen.at?.[2] ?? found?.turn ?? 0] });
+    const thing = thingAt(named, place), block = !thing && thingAt(blocks, place);
+    pick(thing || (block ? { ...block, label: '', block } : null));
+  };
+  useEffect(() => {
+    space.current = new Space(canvas.current, { tap: (...at) => tapped.current(...at), painted: label });
+    shown.current = '';
+    setWorks(space.current.works);
+  }, []);  // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const drawing = space.current;
+    drawing.put('floor', found && ground(found));
+    drawing.put('walls', found && standing(found, LOW));
+    if (!found?.floor.length || shown.current === one.id) return;
+    const reach = (at) => [Math.min(...found.floor.map((p) => p[at])), Math.max(...found.floor.map((p) => p[at]))], [x, y] = [reach('x'), reach('y')];
+    drawing.fit([[x[0], y[0]], [x[1], y[1]]]);
+    Object.assign(drawing.view, { distance: drawing.view.distance * 0.88, tilt: 1.05, turn: found.turn > Math.PI / 4 ? found.turn - Math.PI / 2 : found.turn });  // the walls straight in the picture
+    shown.current = one.id;
+  }, [found, one.id]);
+  useEffect(() => { space.current.put('robot', one.at && robot(one.at, BODY)); }, [one]);
+  useEffect(() => {
+    const solids = [...named.flatMap((t) => model(t, t === chosen)), ...blocks.flatMap((b) => unnamed(b, chosen?.block === b))];
+    space.current.put('things', solids.length > 0 && solids);
+    label();
+  });
+
+  const save = async (body) => {
+    setBusy(true);
+    try { onChange(await send(one, 'things', body)); pick(null); } catch (error) { setTrouble(error.message); }
+    setBusy(false);
+  };
+  const { id, at, size } = chosen || {};
+  const words = !works ? 'This browser can’t draw in 3D (WebGL is off or missing).' : problem
+    || `${blocks.length ? `Grey blocks are things Towbot saw but can’t name. Tap one to name it. ` : ''}Drag to turn, scroll or pinch to zoom, Shift and drag (or two fingers) to move.`;
+  return (
+    <>
+      <div className="relative overflow-hidden">
+        <canvas ref={canvas} tabIndex={0} role="img" aria-label="The rooms and the objects in them. The arrow keys turn it, plus and minus zoom." className={`block w-full aspect-square sm:aspect-[4/3] ${chosen?.placing ? 'cursor-crosshair' : 'cursor-grab'} bg-[#10151c] ${FOCUS}`} />
+        <div ref={names}>
+          {named.map((t) => <button key={t.id || 'new'} type="button" onClick={() => pick(t)} className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-md px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${FOCUS} ${t === chosen ? 'bg-amber-400 text-slate-950' : 'bg-slate-950/75 text-white hover:bg-slate-950'}`}>{t.label || 'New'}</button>)}
+        </div>
+      </div>
+      {chosen && (
+        <form onSubmit={(event) => { event.preventDefault(); save({ id, label: chosen.label, at, size }); }} className={`px-4 sm:px-5 py-4 border-t ${LINE} flex flex-wrap items-end gap-3`}>
+          {chosen.placing ? <p className="text-sm mr-auto">Tap the place on the map where the middle of it is.</p> : (
+            <>
+              <label className="text-sm flex-1 min-w-40">What is this?
+                <input value={chosen.label} onChange={(e) => pick({ ...chosen, label: e.target.value })} maxLength={40} list="common-objects" autoComplete="off" className={`${FIELD} block w-full mt-1`} />
+              </label>
+              <datalist id="common-objects">{COMMON.map((n) => <option key={n} value={n} />)}</datalist>
+              {['Length', 'Width'].map((name, i) => (
+                <label key={name} className="text-sm">{name}, m
+                  <input type="number" min="0.1" max="10" step="0.05" required value={size[i] === '' ? '' : Math.round(size[i] * 100) / 100} onChange={(e) => pick({ ...chosen, block: null, size: size.map((v, k) => (k === i ? (e.target.value === '' ? '' : Number(e.target.value)) : v)) })} className={`${FIELD} block w-24 mt-1`} />
+                </label>
+              ))}
+              <button type="button" onClick={() => pick({ ...chosen, block: null, at: [at[0], at[1], at[2] + Math.PI / 12] })} className={OTHER}>Turn</button>
+              <button type="button" onClick={() => pick({ ...chosen, block: null, placing: true })} className={OTHER}>Move</button>
+              <button type="submit" disabled={busy || !chosen.label.trim()} className={MAIN}>Save</button>
+              {(id || chosen.block) && <button type="button" disabled={busy} onClick={() => save({ id, gone: true, label: chosen.label, at, size })} className={OTHER}>{id ? 'Remove' : 'Nothing there'}</button>}
+            </>
+          )}
+          <button type="button" onClick={() => pick(null)} className={OTHER}>Cancel</button>
+          {trouble && <p role="alert" className="w-full text-sm text-red-600 dark:text-red-400">{trouble}</p>}
+        </form>
+      )}
+      <div className={`px-4 sm:px-5 py-3 border-t ${LINE} flex flex-wrap items-center gap-3`}>
+        <p className={`text-xs ${SOFT} flex-1 min-w-48`}>{words}</p>
+        {!chosen && hidden > 0 && <button type="button" disabled={busy} onClick={() => save({ restore: true })} className={OTHER}>Bring back {hidden} removed</button>}
+        {!chosen && found && works && <button type="button" onClick={() => pick({ label: '', size: [0.6, 0.6], placing: true })} className={OTHER}>Add an object</button>}
+      </div>
+    </>
+  );
+}
+
 /** The maps that Towbot has made, one for each time its mapping began. The robot sends them by itself. */
-export default function Environments({ list, problem }) {
-  const [id, setId] = useState(null), [view, setView] = useState('flat');
+export default function Environments({ list, problem, onChange }) {
+  const [id, setId] = useState(null), [view, setView] = useState('clean'), [later, setLater] = useState([]), [naming, setNaming] = useState(null);
   const one = list?.find((e) => e.id === id) || list?.[0], now = view === 'scan' && !one?.points ? 'walls' : view;
+  const asks = one && (naming === one.id || (!one.name && !later.includes(one.id)));
   return (
     <div className="h-full overflow-auto">
       <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
@@ -144,8 +297,8 @@ export default function Environments({ list, problem }) {
                   <button type="button" aria-pressed={e === one} onClick={() => setId(e.id)}
                     className={`block w-40 rounded-xl overflow-hidden border text-left bg-white dark:bg-slate-900 shadow-sm ${FOCUS} ${e === one ? 'border-blue-600 ring-2 ring-blue-600' : `${LINE} hover:border-slate-400 dark:hover:border-slate-600`}`}>
                     <Flat one={e} small />
-                    <span className="block px-3 pt-2 text-sm font-semibold truncate">{day(e.began)}</span>
-                    <span className={`block px-3 pb-2 text-xs ${SOFT}`}>{time(e.began)}, {Math.round(e.area)} m²</span>
+                    <span className="block px-3 pt-2 text-sm font-semibold truncate">{called(e)}</span>
+                    <span className={`block px-3 pb-2 text-xs ${SOFT}`}>{day(e.began)}, {time(e.began)}</span>
                   </button>
                 </li>
               ))}
@@ -153,17 +306,20 @@ export default function Environments({ list, problem }) {
             <section className={`${CARD} overflow-hidden`} aria-labelledby="environment-name">
               <div className={`px-4 sm:px-5 py-4 border-b ${LINE} flex flex-wrap items-center gap-3`}>
                 <div className="mr-auto">
-                  <h2 id="environment-name" className="text-lg font-semibold">{day(one.began)}</h2>
-                  <p className={`text-sm ${SOFT}`}>{span(one)}, {Math.round(one.area)} m² of floor seen</p>
+                  <h2 id="environment-name" className="text-lg font-semibold inline break-words">{called(one)}</h2>
+                  {!asks && <button type="button" onClick={() => setNaming(one.id)} className={`ml-2 text-sm font-semibold text-blue-600 dark:text-blue-400 hover:underline ${FOCUS}`}>{one.name ? 'Rename' : 'Name it'}</button>}
+                  <p className={`text-sm ${SOFT}`}>{day(one.began)}, {span(one)}, {Math.round(one.area)} m² of floor seen</p>
                 </div>
-                <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1" role="group" aria-label="How to show it">
+                <div className="inline-flex flex-wrap rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1" role="group" aria-label="How to show it">
                   {VIEWS.map(([key, name]) => (
                     <button key={key} type="button" aria-pressed={now === key} disabled={key === 'scan' && !one.points} title={key === 'scan' && !one.points ? 'No 3D scan was made with this map' : undefined} onClick={() => setView(key)}
                       className={`rounded-md px-3 py-1.5 text-sm font-semibold disabled:opacity-40 ${FOCUS} ${now === key ? 'bg-white dark:bg-slate-950 shadow-sm' : SOFT}`}>{name}</button>
                   ))}
                 </div>
               </div>
-              {now === 'flat' ? <Flat one={one} /> : <Solid one={one} view={now} />}
+              {asks && <Name key={one.id} one={one} names={[...new Set(list.map((e) => e.name).filter(Boolean))]} onChange={onChange} onDone={() => { setNaming(null); setLater((ids) => [...ids, one.id]); }} />}
+              {now === 'clean' ? <Clean one={one} onChange={onChange} /> : now === 'flat' ? <Flat one={one} /> : <Solid one={one} view={now} />}
+              <Cost one={one} />
             </section>
           </>
         )}

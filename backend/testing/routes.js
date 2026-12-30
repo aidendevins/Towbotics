@@ -46,6 +46,15 @@ api.get('/memory/:sha', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 api.get('/environments', async (req, res, next) => { try { res.json({ environments: await environments.list() }); } catch (error) { next(error); } });
+// Names on a saved map. The robot doesn't get them, so they need no permission to control it.
+for (const [what, act] of [['name', (id, body) => environments.rename(id, body?.name)], ['things', environments.change]]) {
+  api.post(`/environments/:id/${what}`, async (req, res, next) => {
+    try {
+      const one = await act(req.params.id, req.body);
+      if (one) res.json({ environment: one }); else res.status(404).json({ error: 'No such map' });
+    } catch (error) { if (error.status === 400) res.status(400).json({ error: error.message }); else next(error); }
+  });
+}
 api.get('/environments/:id/:what', async (req, res, next) => {
   try {
     const file = await environments.file(req.params.id, req.params.what);

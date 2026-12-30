@@ -1,25 +1,49 @@
 // The SLAM maps that Towbot has made, one for each time its mapping began, so that they can be seen while it is off and compared.
 // The robot sends them (services/environments.py in the towbot repository). One that it no longer has stays here, up to MOST.
+// What people add on the page is kept beside it, so a newer state of the map doesn't undo it: a name, and changes to the objects.
 // In the database, or in memory.
+const crypto = require('crypto');
 const { pool } = require('../db');
 
 const ID = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/, STATE = /^[0-9a-f]{16}$/;
 const MOST = 60, MAP = 1 << 20, SCAN = 2 << 20;  // environments, and bytes of each
-const kept = new Map();  // id -> {about, map, scan}, when there is no database
+const NAME = 60, LABEL = 40, THINGS = 200;  // characters, and objects of one environment
+const kept = new Map();  // id -> {about, map, scan, number, edits}, when there is no database
 const stored = () => Boolean(process.env.DATABASE_URL);
 let ready = null;
-const table = () => (ready ||= pool.query(`CREATE TABLE IF NOT EXISTS testing_environments (
-  id VARCHAR(40) PRIMARY KEY, about JSONB NOT NULL, map BYTEA NOT NULL, scan BYTEA)`)
-  .catch((error) => { ready = null; throw error; }));
+const table = () => (ready ||= (async () => {
+  await pool.query(`CREATE TABLE IF NOT EXISTS testing_environments (
+    id VARCHAR(40) PRIMARY KEY, about JSONB NOT NULL, map BYTEA NOT NULL, scan BYTEA)`);
+  await pool.query('ALTER TABLE testing_environments ADD COLUMN IF NOT EXISTS number INTEGER, ADD COLUMN IF NOT EXISTS edits JSONB');
+  await pool.query(`UPDATE testing_environments AS e SET number = s.place
+    FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS place FROM testing_environments) AS s WHERE e.id = s.id AND e.number IS NULL`);
+})().catch((error) => { ready = null; throw error; }));
 
 const numbers = (value, count, most) => (Array.isArray(value) && value.length === count && value.every((v) => Number.isFinite(v) && Math.abs(v) <= most) ? value : null);
 const known = (id) => typeof id === 'string' && ID.test(id);
+
+const words = (value, most) => (typeof value === 'string' ? [...value.replace(/[\s\p{C}]+/gu, ' ').trim()].slice(0, most).join('') : '');
+/** An object {label, at: [x, y, turn], size: [length, width]} in metres on the map, or null. */
+function thing(value) {
+  const label = words(value?.label, LABEL), at = numbers(value?.at, 3, 1000), size = numbers(value?.size, 2, 10);
+  return label && at && size?.every((v) => v > 0) ? { label, at, size } : null;
+}
+/** Those that the robot recognised. */
+const things = (value) => (Array.isArray(value) ? value.slice(0, THINGS) : []).filter((one) => /^[nu][0-9a-f]{12}$/.test(String(one?.id)) && thing(one)).map((one) => ({ id: one.id, ...thing(one) }));
+
+/** The tokens that Claude used while this map was made: {chats, models: {name: {calls, input, output, write, read}}}, or null. */
+function usage(value) {
+  const count = (v) => Number.isSafeInteger(v) && v >= 0, models = Object.entries(value?.models && typeof value.models === 'object' ? value.models : {});
+  if (!count(value?.chats) || models.length > 20) return null;
+  const parts = ['calls', 'input', 'output', 'write', 'read'];
+  return { chats: value.chats, models: Object.fromEntries(models.filter(([name, one]) => /^[a-z0-9][\w.:-]{0,59}$/.test(name) && parts.every((p) => count(one?.[p]))).map(([name, one]) => [name, Object.fromEntries(parts.map((p) => [p, one[p]]))])) };
+}
 
 /** Only what the page shows, or null if it can't be shown. */
 function clean(about) {
   const size = numbers(about?.size, 2, 8000), origin = numbers(about?.origin, 2, 1000), { id, n, began, saved, cell, area } = about || {};
   if (!known(id) || !STATE.test(String(n)) || ![began, saved, cell, area].every(Number.isFinite) || !size?.every((v) => Number.isInteger(v) && v > 0) || !origin || cell <= 0) return null;
-  return { id, n: String(n), began, saved, cell, size, origin, at: numbers(about.at, 3, 1000), area };
+  return { id, n: String(n), began, saved, cell, size, origin, at: numbers(about.at, 3, 1000), area, things: things(about.things), usage: usage(about.usage) };
 }
 
 const bytes = (base64, most) => (typeof base64 === 'string' && base64.length <= most * 1.4 ? Buffer.from(base64, 'base64') : null);
@@ -28,7 +52,7 @@ const bytes = (base64, most) => (typeof base64 === 'string' && base64.length <= 
 async function missing(have) {
   const offered = Object.entries(have && typeof have === 'object' ? have : {}).filter(([id, n]) => known(id) && STATE.test(String(n)));
   const here = new Map((await list()).map((one) => [one.id, one.n]));
-  return offered.sort().reverse().slice(0, MOST).filter(([id, n]) => here.get(id) !== n).map(([id]) => id);
+  return offered.sort().reverse().slice(0, MOST).filter(([id, n]) => here.get(id) !== n).map(([id]) => id).reverse();  // the oldest first: they are numbered as they come
 }
 
 async function save(sent, mapText, scanText) {
@@ -38,22 +62,58 @@ async function save(sent, mapText, scanText) {
   if (scan && (scan.length < 8 || scan.length !== 8 + 9 * scan.readUInt32LE(0))) scan = null;
   about.points = scan ? scan.readUInt32LE(0) : 0;
   if (!stored()) {
-    kept.set(about.id, { about, map, scan });
+    const old = kept.get(about.id);
+    kept.set(about.id, { about, map, scan, number: old?.number ?? Math.max(0, ...[...kept.values()].map((e) => e.number)) + 1, edits: old?.edits ?? null });
     for (const id of [...kept.keys()].sort().reverse().slice(MOST)) kept.delete(id);
     return;
   }
   await table();
-  await pool.query(`INSERT INTO testing_environments (id, about, map, scan) VALUES ($1, $2, $3, $4)
+  await pool.query(`INSERT INTO testing_environments (id, about, map, scan, number)
+    VALUES ($1, $2, $3, $4, (SELECT COALESCE(MAX(number), 0) + 1 FROM testing_environments))
     ON CONFLICT (id) DO UPDATE SET about = $2, map = $3, scan = $4`, [about.id, JSON.stringify(about), map, scan]);
   await pool.query('DELETE FROM testing_environments WHERE id NOT IN (SELECT id FROM testing_environments ORDER BY id DESC LIMIT $1)', [MOST]);
 }
 
-/** The newest first. The ids begin with the time. */
+const shown = ({ about, number, edits }) => ({ things: [], ...about, number, name: edits?.name || '', edits: edits?.things || {} });
+
+/** The newest first. The ids begin with the time. `edits` are the changes to `things`: {id: {label, at, size, gone}}. */
 async function list() {
-  if (!stored()) return [...kept.keys()].sort().reverse().map((id) => kept.get(id).about);
+  if (!stored()) return [...kept.keys()].sort().reverse().map((id) => shown(kept.get(id)));
   await table();
-  return (await pool.query('SELECT about FROM testing_environments ORDER BY id DESC')).rows.map((row) => row.about);
+  return (await pool.query('SELECT about, number, edits FROM testing_environments ORDER BY id DESC')).rows.map(shown);
 }
+
+let turn = Promise.resolve();
+/** Changes what people added, one after the other. change(edits) throws if it can't be done. Returns the environment, or null if it isn't there. */
+function edit(id, change) {
+  const next = turn.then(async () => {
+    if (!known(id)) return null;
+    if (stored()) await table();
+    const one = stored() ? (await pool.query('SELECT about, number, edits FROM testing_environments WHERE id = $1', [id])).rows[0] : kept.get(id);
+    if (!one) return null;
+    const edits = { name: one.edits?.name || '', things: { ...one.edits?.things } };
+    change(edits);
+    if (stored()) await pool.query('UPDATE testing_environments SET edits = $2 WHERE id = $1', [id, JSON.stringify(edits)]);
+    else one.edits = edits;
+    return shown({ ...one, edits });
+  });
+  turn = next.catch(() => {});
+  return next;
+}
+const wrong = (text) => Object.assign(new Error(text), { status: 400 });
+const rename = (id, name) => edit(id, (edits) => { edits.name = words(name, NAME); });
+
+/** {id (none for a new one), label, at, size}; with gone: true it isn't an object, or not any more; {restore: true} brings those back. */
+const change = (id, body) => edit(id, ({ things: all }) => {
+  if (body?.restore === true) return void Object.keys(all).forEach((key) => { if (all[key].gone) delete all[key]; });
+  const ident = body?.id ?? `w${crypto.randomBytes(6).toString('hex')}`, gone = body?.gone === true;
+  if (!/^[nuw][0-9a-f]{12}$/.test(String(ident)) || (body?.id && ident[0] === 'w' && !Object.hasOwn(all, ident))) throw wrong('This object is not there any more.');
+  if (gone && body.id && ident[0] === 'w') return void delete all[ident];
+  const value = thing(gone ? { ...body, label: body.label || 'nothing' } : body);
+  if (!value) throw wrong('An object needs a name, a place and a size.');
+  if (!Object.hasOwn(all, ident) && Object.keys(all).length >= THINGS) throw wrong(`At most ${THINGS} changes on one map.`);
+  all[ident] = gone ? { ...value, gone } : value;
+});
 
 /** what: 'map' (a PNG) or 'scan' (see cloud() in frontend/src/space.js) */
 async function file(id, what) {
@@ -63,4 +123,4 @@ async function file(id, what) {
   return (await pool.query(`SELECT ${what} AS file FROM testing_environments WHERE id = $1`, [id])).rows[0]?.file ?? null;
 }
 
-module.exports = { clean, missing, save, list, file };
+module.exports = { clean, missing, save, list, file, rename, change };

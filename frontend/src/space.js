@@ -5,6 +5,7 @@
 
 const WALL = 0.9;                 // metres that walls are drawn high: low enough to look into the rooms from above
 const TOP = [0.80, 0.84, 0.90], SIDE = [0.52, 0.58, 0.67], FLOOR = [0.17, 0.22, 0.29], ROBOT = [0.43, 0.63, 1];
+const TAP = 0.25;                 // metres beside a thing that still count as on it
 const FLOATS = 9;                 // of a corner: place, direction of its face, colour
 
 // ----- shapes, as data -------------------------------------------------------------------------------
@@ -52,16 +53,155 @@ export function pieces(pixels, wide, high, { cell, origin }) {
   return found;
 }
 
+// ----- the map made clean ------------------------------------------------------------------------------
+const PASSAGE = 0.3;              // metres: half of the narrowest way that still leads to another room, not out through a window
+const STRUCTURE = 2.2;            // metres: what is longer and wider than this inside the rooms is part of the house, not furniture
+
+/** The turn from the axes of the map to those of the walls, 0 to a quarter turn: that at which most of them stand in few lines. */
+export function direction(places) {
+  const some = places.filter((_, i) => i % Math.ceil(places.length / 1500) === 0);
+  let best = [-1, 0];
+  for (let degrees = 0; degrees < 90; degrees++) {
+    const cos = Math.cos(degrees * Math.PI / 180), sin = Math.sin(degrees * Math.PI / 180), across = new Map(), along = new Map();
+    for (const [x, y] of some) {
+      const a = Math.round((x * cos + y * sin) * 20), b = Math.round((y * cos - x * sin) * 20);
+      across.set(a, (across.get(a) || 0) + 1);
+      along.set(b, (along.get(b) || 0) + 1);
+    }
+    let sharp = 0;
+    for (const lines of [across, along]) for (const n of lines.values()) sharp += n * n;
+    if (sharp > best[0]) best = [sharp, degrees * Math.PI / 180];
+  }
+  return best[1];
+}
+
+/**
+ * The rooms without what the LiDAR saw through windows, with straight walls, and with whatever stands in them as blocks:
+ * {turn, walls, floor: as from pieces(), but along the walls, blocks: [{at: [x, y, yaw], size: [ahead, left]}]}. A guess, for people to look at.
+ */
+export function tidy(pixels, wide, high, { cell, origin }) {
+  const kind = (row, column) => { const at = 4 * (row * wide + column); return row < 0 || column < 0 || row >= high || column >= wide || pixels[at + 3] < 128 ? 0 : pixels[at] > 128 ? 2 : 1; };
+  const walls = [], seen = [];
+  for (let row = 0; row < high; row++) {
+    for (let column = 0; column < wide; column++) {
+      const what = kind(row, column), place = what && [origin[0] + (high - row - 0.5) * cell, origin[1] + (wide - column - 0.5) * cell];
+      if (what) seen.push(place);
+      if (what === 2) walls.push(place);
+    }
+  }
+  const turn = walls.length ? direction(walls) : 0, cos = Math.cos(turn), sin = Math.sin(turn), margin = 14;
+  if (!seen.length) return { turn, walls: [], floor: [], blocks: [] };
+  // The same map again on a grid along the walls: i counts along the first of them, j to the left of it.
+  let [a0, b0, a1, b1] = [Infinity, Infinity, -Infinity, -Infinity];
+  for (const [x, y] of seen) {
+    const a = x * cos + y * sin, b = y * cos - x * sin;
+    a0 = Math.min(a0, a); a1 = Math.max(a1, a); b0 = Math.min(b0, b); b1 = Math.max(b1, b);
+  }
+  a0 -= margin * cell; b0 -= margin * cell;
+  const m = Math.ceil((a1 - a0) / cell) + margin, n = Math.ceil((b1 - b0) / cell) + margin, all = m * n;
+  const free = new Uint8Array(all), solid = new Uint8Array(all);
+  for (let i = 0; i < m; i++) {
+    for (let j = 0; j < n; j++) {
+      const a = a0 + (i + 0.5) * cell, b = b0 + (j + 0.5) * cell, x = a * cos - b * sin, y = a * sin + b * cos;
+      const what = kind(high - 1 - Math.floor((x - origin[0]) / cell), wide - 1 - Math.floor((y - origin[1]) / cell));
+      free[i * n + j] = what === 1; solid[i * n + j] = what === 2;
+    }
+  }
+  const map = (f) => { const out = new Uint8Array(all); for (let at = 0; at < all; at++) out[at] = f(at) ? 1 : 0; return out; };
+  /** All that is at most r cells away, over the corners too, so that what is straight stays straight. */
+  const grow = (mask, r) => {
+    const far = new Uint16Array(all).fill(9999);
+    const step = (i, j, ways) => {
+      const at = i * n + j;
+      if (mask[at]) { far[at] = 0; return; }
+      for (const [di, dj] of ways) if (i + di >= 0 && i + di < m && j + dj >= 0 && j + dj < n) far[at] = Math.min(far[at], far[(i + di) * n + j + dj] + 1);
+    };
+    for (let i = 0; i < m; i++) for (let j = 0; j < n; j++) step(i, j, [[-1, -1], [-1, 0], [-1, 1], [0, -1]]);
+    for (let i = m - 1; i >= 0; i--) for (let j = n - 1; j >= 0; j--) step(i, j, [[1, 1], [1, 0], [1, -1], [0, 1]]);
+    return map((at) => far[at] <= r);
+  };
+  const shrink = (mask, r) => { const out = grow(map((at) => !mask[at]), r); return map((at) => !out[at]); };
+  /** The parts that hang together, each as a list of its cells, the largest first. */
+  const parts = (mask) => {
+    const left = Uint8Array.from(mask), found = [];
+    for (let start = 0; start < all; start++) {
+      if (!left[start]) continue;
+      const part = [start];
+      left[start] = 0;
+      for (let k = 0; k < part.length; k++) {
+        const j = part[k] % n;
+        for (const at of [part[k] - n, part[k] + n, j ? part[k] - 1 : -1, j < n - 1 ? part[k] + 1 : -1]) if (at >= 0 && at < all && left[at]) { left[at] = 0; part.push(at); }
+      }
+      found.push(part);
+    }
+    return found.sort((p, q) => q.length - p.length);
+  };
+  const only = (cells) => { const out = new Uint8Array(all); for (const at of cells) out[at] = 1; return out; };
+  const r = Math.round(PASSAGE / cell), core = parts(shrink(free, r))[0];
+  if (!core) return { turn, walls: [], floor: [], blocks: [] };
+  const inside = grow(only(core), r), open = map((at) => inside[at] && free[at]);
+  const outside = only(parts(map((at) => !open[at])).find((part) => part.includes(0)));
+  const smooth = Math.round(0.2 / cell);
+  const shape = grow(shrink(shrink(grow(map((at) => !outside[at]), smooth), smooth), smooth), smooth);  // no notches, then no bumps
+  const near = grow(solid, Math.round(0.3 / cell)), ring = grow(shape, Math.max(1, Math.round(0.1 / cell)));
+  const boundary = parts(map((at) => ring[at] && !shape[at] && near[at])).filter((part) => part.length * cell > 0.6).flat();
+  const things = grow(map((at) => shape[at] && !open[at]), 1), blocks = [], structure = [];
+  for (const part of parts(map((at) => things[at] && shape[at]))) {
+    const is = part.map((at) => Math.floor(at / n)), js = part.map((at) => at % n), low = (v) => v.reduce((p, q) => Math.min(p, q)), top = (v) => v.reduce((p, q) => Math.max(p, q)) + 1;
+    const [i0, i1, j0, j1] = [low(is) + 1, top(is) - 1, low(js) + 1, top(js) - 1], size = [(i1 - i0) * cell, (j1 - j0) * cell];
+    if (Math.min(...size) > STRUCTURE) { structure.push(...part); continue; }
+    if (Math.min(...size) < 0.2 || Math.max(...size) < 0.3) continue;  // a speck, or a wall that isn't quite straight
+    const a = a0 + (i0 + i1) / 2 * cell, b = b0 + (j0 + j1) / 2 * cell;
+    blocks.push({ at: [a * cos - b * sin, a * sin + b * cos, turn], size });
+  }
+  const strips = (mask) => {
+    const out = [];
+    let before = new Map();
+    for (let i = 0; i <= m; i++) {
+      const next = new Map();
+      for (let j = 0; i < m && j < n; j++) {
+        if (!mask[i * n + j]) continue;
+        const from = j;
+        while (j < n && mask[i * n + j]) j++;
+        const one = before.get(`${from}:${j}`) || { from, to: j, first: i };
+        one.last = i + 1;
+        before.delete(`${from}:${j}`);
+        next.set(`${from}:${j}`, one);
+      }
+      for (const { from, to, first, last } of before.values()) {
+        const a = a0 + (first + last) / 2 * cell, b = b0 + (from + to) / 2 * cell;
+        out.push({ x: a * cos - b * sin, y: a * sin + b * cos, ahead: (last - first) * cell, left: (to - from) * cell, yaw: turn });
+      }
+      before = next;
+    }
+    return out;
+  };
+  const house = shrink(grow(only(structure), 2), 2);
+  return { turn, walls: [...strips(only(boundary)), ...strips(house)], floor: strips(map((at) => shape[at] && !house[at])), blocks };
+}
+
+/** A block that nobody has named yet. */
+export const unnamed = ({ at, size }, chosen = false) => box([], [at[0], at[1], 0], [size[0], size[1], 0.45], at[2], chosen ? [0.95, 0.68, 0.2] : [0.45, 0.5, 0.58]);
+
+/** Those blocks where no thing is known: neither has its middle inside the other. */
+export function free(blocks, things) {
+  const holds = (one, [x, y]) => {
+    const dx = x - one.at[0], dy = y - one.at[1], cos = Math.cos(one.at[2]), sin = Math.sin(one.at[2]);
+    return Math.abs(dx * cos + dy * sin) < one.size[0] / 2 && Math.abs(dy * cos - dx * sin) < one.size[1] / 2;
+  };
+  return blocks.filter((block) => !things.some((thing) => holds(block, thing.at) || holds(thing, block.at)));
+}
+
 /** The floor alone. It lies a little low, so that it doesn't flicker through the floor of the scan. */
 export function ground({ floor }) {
   const out = [];
-  for (const { x, y, ahead, left } of floor) box(out, [x, y, -0.07], [ahead, left, 0.02], 0, FLOOR);
+  for (const { x, y, ahead, left, yaw = 0 } of floor) box(out, [x, y, -0.07], [ahead, left, 0.02], yaw, FLOOR);
   return out;
 }
 
 export function standing({ walls }, up = WALL) {
   const out = [];
-  for (const { x, y, ahead, left } of walls) box(out, [x, y, 0], [ahead, left, up], 0, SIDE, TOP);
+  for (const { x, y, ahead, left, yaw = 0 } of walls) box(out, [x, y, 0], [ahead, left, up], yaw, SIDE, TOP);
   return out;
 }
 
@@ -138,6 +278,20 @@ export function floorAt(view, across, down, shape) {
   if (to[2] > -1e-3) return null;
   const far = -from[2] / to[2];
   return [from[0] + to[0] * far, from[1] + to[1] * far];
+}
+
+/** The thing at a place on the floor, the smallest if there are several, or null. */
+export function thingAt(things, [x, y]) {
+  return things.filter(({ at, size }) => {
+    const dx = x - at[0], dy = y - at[1], cos = Math.cos(at[2]), sin = Math.sin(at[2]);
+    return Math.abs(dx * cos + dy * sin) < size[0] / 2 + TAP && Math.abs(dy * cos - dx * sin) < size[1] / 2 + TAP;
+  }).sort((a, b) => a.size[0] * a.size[1] - b.size[0] * b.size[1])[0] || null;
+}
+
+/** Where a place [x, y, z] is in the picture: [across, down] from 0 to 1, or null if it is behind the eye. */
+export function seenAt(matrix, [x, y, z]) {
+  const row = (n) => matrix[n] * x + matrix[4 + n] * y + matrix[8 + n] * z + matrix[12 + n], w = row(3);
+  return w > 0.05 ? [(1 + row(0) / w) / 2, (1 - row(1) / w) / 2] : null;
 }
 
 const SOLID = [`attribute vec3 place, normal, colour; uniform mat4 view; varying vec3 tint;

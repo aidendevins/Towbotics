@@ -37,7 +37,9 @@ The Memory tab has two parts. The robot works both out by itself and sends them,
 - **Rooms:** a rough plan of each room that the user has named, drawn from the LiDAR, with obstacles, notes and where Towbot last stood in it
   (`services/room_maps.py`). `frontend/src/RoomPlan.jsx` draws it. No pictures of the camera are ever sent.
 
-The Environments tab shows the SLAM map of each time that Towbot's mapping began: flat, in 3D, and with the 3D scan if there was one.
+The Environments tab shows the SLAM map of each time that Towbot's mapping began: made clean with the objects in it, raw, in 3D, and with the 3D scan if there was one.
+Names of environments and objects that people enter there stay on the website; the robot doesn't get them.
+The cost of an environment is the tokens of the chats in that time, times the list prices in `frontend/src/prices.js`. Change them there.
 The robot keeps them (`services/environments.py`, the last 40) and sends new and changed ones every 5 minutes. Here the last 60 stay in the
 table `testing_environments`, also when the robot no longer has them. They are floor plans of the home, so the note on privacy below counts
 for them too. `frontend/src/space.js` is a copy from the towbot repository.

@@ -149,7 +149,7 @@ export default function Testing() {
           <div className={`h-full ${tab === 'live' ? '' : 'hidden'}`}>
             {!online ? <EmptyLive title={waiting} go={choose} /> : frame && <iframe key={frame} title="Towbot" src={frame} className="block w-full h-full border-0" />}
           </div>
-          {tab === 'environments' && <Environments list={maps} problem={mapsProblem} />}
+          {tab === 'environments' && <Environments list={maps} problem={mapsProblem} onChange={(one) => setMaps((all) => all?.map((e) => (e.id === one.id ? one : e)))} />}
           {tab === 'manual' && <Manual online={online} waiting={waiting} allowed={Boolean(state?.control)} frame={frame} />}
           {tab === 'logs' && <Logs logs={logs} problem={logsProblem} open={open} show={show} close={() => setOpen(null)} />}
           {tab === 'memory' && <Memory memory={memory} problem={memoryProblem} />}
