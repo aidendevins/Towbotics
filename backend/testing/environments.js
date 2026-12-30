@@ -31,12 +31,18 @@ function thing(value) {
 /** Those that the robot recognised. */
 const things = (value) => (Array.isArray(value) ? value.slice(0, THINGS) : []).filter((one) => /^[nu][0-9a-f]{12}$/.test(String(one?.id)) && thing(one)).map((one) => ({ id: one.id, ...thing(one) }));
 
-/** The tokens that Claude used while this map was made: {chats, models: {name: {calls, input, output, write, read}}}, or null. */
+const count = (v) => Number.isSafeInteger(v) && v >= 0;
+/** {name of a model: {calls, input, output, write, read}} */
+function tokens(value) {
+  const parts = ['calls', 'input', 'output', 'write', 'read'], models = Object.entries(value && typeof value === 'object' ? value : {}).slice(0, 20);
+  return Object.fromEntries(models.filter(([name, one]) => /^[a-z0-9][\w.:-]{0,59}$/.test(name) && parts.every((p) => count(one?.[p]))).map(([name, one]) => [name, Object.fromEntries(parts.map((p) => [p, one[p]]))]));
+}
+/** The chats while this map was made: {chats, models: tokens, runs: [{id, title, began, ended, working, driving (seconds or null), models}]}, or null. */
 function usage(value) {
-  const count = (v) => Number.isSafeInteger(v) && v >= 0, models = Object.entries(value?.models && typeof value.models === 'object' ? value.models : {});
-  if (!count(value?.chats) || models.length > 20) return null;
-  const parts = ['calls', 'input', 'output', 'write', 'read'];
-  return { chats: value.chats, models: Object.fromEntries(models.filter(([name, one]) => /^[a-z0-9][\w.:-]{0,59}$/.test(name) && parts.every((p) => count(one?.[p]))).map(([name, one]) => [name, Object.fromEntries(parts.map((p) => [p, one[p]]))])) };
+  if (!count(value?.chats)) return null;
+  const runs = (Array.isArray(value.runs) ? value.runs : []).slice(0, 40).filter((run) => /^[\w-]{1,80}$/.test(String(run?.id)) && count(run.began) && count(run.ended) && run.ended >= run.began);
+  const seconds = (v) => (count(v) ? v : null);
+  return { chats: value.chats, models: tokens(value.models), runs: runs.map((run) => ({ id: run.id, title: words(run.title, 80), began: run.began, ended: run.ended, working: seconds(run.working), driving: seconds(run.driving), models: tokens(run.models) })) };
 }
 
 /** Only what the page shows, or null if it can't be shown. */

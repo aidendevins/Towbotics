@@ -143,18 +143,47 @@ function Solid({ one, view }) {
 }
 
 const modelName = (id) => id.replace(/^claude-/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2').replace(/^./, (c) => c.toUpperCase());
-/** What Claude's work in the chats was worth while this map was made. */
-function Cost({ one }) {
-  const all = cost(one.usage);
+/** Seconds as people say them: 45 sec, 12 min, 1 h 5 min. */
+function lasting(seconds) {
+  if (seconds < 60) return `${Math.round(seconds)} sec`;
+  const minutes = Math.round(seconds / 60);
+  return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ''}`;
+}
+
+/** The chats while this map was made: how long each ran, and what Claude's work in it was worth. */
+function Chats({ one }) {
+  const all = cost(one.usage), runs = one.usage?.runs || [];
   if (!all) return null;
+  const sum = (key) => runs.reduce((s, r) => s + (r[key] || 0), 0), whole = runs.reduce((s, r) => s + r.ended - r.began, 0), measured = runs.some((r) => r.working !== null);
+  const tiles = [['Total chat time', runs.length ? lasting(whole) : '–'], ['Towbot working', measured ? lasting(sum('working')) : '–'], ['Of that, driving', measured ? lasting(sum('driving')) : '–'], ['Claude usage', `about ${money(all.dollars)}`]];
   return (
-    <details className={`px-4 sm:px-5 py-3 border-t ${LINE} text-sm`}>
-      <summary className={`cursor-pointer ${FOCUS}`}><span className="font-semibold">Claude usage: about {money(all.dollars)}</span> <span className={SOFT}>for {all.chats} {all.chats === 1 ? 'chat' : 'chats'}, {all.calls.toLocaleString('en')} {all.calls === 1 ? 'call' : 'calls'}</span></summary>
-      <ul className="mt-2 space-y-1">
-        {all.rows.map((r) => <li key={r.model}>{modelName(r.model)}: {r.dollars === null ? 'price not known' : money(r.dollars)} <span className={SOFT}>({r.tokens.toLocaleString('en', { notation: 'compact' })} tokens)</span></li>)}
-      </ul>
-      <p className={`mt-2 text-xs ${SOFT}`}>An estimate at Anthropic’s list prices for the API. If Towbot runs on a Claude plan, this is what the usage is worth, not a bill.{all.unknown ? ' Models without a known price are left out of the total.' : ''}</p>
-    </details>
+    <div className={`px-4 sm:px-5 py-4 border-t ${LINE} text-sm`}>
+      <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {tiles.map(([name, value]) => <div key={name}><dt className={`text-xs ${SOFT}`}>{name}</dt><dd className="text-base font-semibold">{value}</dd></div>)}
+      </dl>
+      {runs.length > 0 && (
+        <ul className={`mt-4 divide-y divide-slate-200 dark:divide-slate-800 border-t ${LINE}`} aria-label="Chats">
+          {[...runs].reverse().map((r) => {
+            const worth = cost(r);
+            return (
+              <li key={r.id} className="py-3 flex flex-wrap gap-x-4 gap-y-1">
+                <span className="flex-1 min-w-48"><span className="block font-semibold">{r.title || 'Chat'}</span><span className={SOFT}>{day(r.began)}, {time(r.began)} to {time(r.ended)}</span></span>
+                <span className="sm:text-right"><span className="block font-semibold">{lasting(r.ended - r.began)}{worth ? `, about ${money(worth.dollars)}` : ''}</span>
+                  {r.working !== null && <span className={SOFT}>{lasting(r.working)} working, {lasting(r.driving || 0)} driving</span>}</span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <details className="mt-3">
+        <summary className={`cursor-pointer text-xs ${SOFT} ${FOCUS}`}>How this is counted</summary>
+        <ul className={`mt-2 space-y-1 text-xs ${SOFT}`}>
+          <li>Chat time runs from the first message to the last thing Towbot did, breaks included. Working leaves out the time it waited for you, stood stopped or slept.</li>
+          {all.rows.map((r) => <li key={r.model}>{modelName(r.model)}: {r.dollars === null ? 'price not known' : money(r.dollars)}, {r.calls.toLocaleString('en')} {r.calls === 1 ? 'call' : 'calls'}, {r.tokens.toLocaleString('en', { notation: 'compact' })} tokens</li>)}
+          <li>An estimate at Anthropic’s list prices for the API. If Towbot runs on a Claude plan, this is what the usage is worth, not a bill.{all.unknown ? ' Models without a known price are left out.' : ''}</li>
+        </ul>
+      </details>
+    </div>
   );
 }
 
@@ -319,7 +348,7 @@ export default function Environments({ list, problem, onChange }) {
               </div>
               {asks && <Name key={one.id} one={one} names={[...new Set(list.map((e) => e.name).filter(Boolean))]} onChange={onChange} onDone={() => { setNaming(null); setLater((ids) => [...ids, one.id]); }} />}
               {now === 'clean' ? <Clean one={one} onChange={onChange} /> : now === 'flat' ? <Flat one={one} /> : <Solid one={one} view={now} />}
-              <Cost one={one} />
+              <Chats one={one} />
             </section>
           </>
         )}

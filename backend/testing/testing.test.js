@@ -223,11 +223,11 @@ test('the maps of earlier runs stay there while Towbot is off, also when it has 
   for (const bad of [{ label: ' ', ...place }, { label: 'x', at: [1, 2], size: [1, 1] }, { label: 'x', at: [1, 2, 3], size: [1, -1] }, { id: '__proto__', label: 'x', ...place }, { id: `w${'0'.repeat(12)}`, label: 'x', ...place }]) assert.equal((await post(now, 'things', bad))[0], 400);
   assert.equal((await post('20200101T000000Z-aaaaaaaa', 'name', { name: 'x' }))[0], 404);
   assert.equal((await post(now, 'name', { name: 'x' }, null))[0], 401);
-  send({ ...about(now, two), usage: { chats: 1, models: { 'claude-opus-5-5': { calls: 3, input: 1, output: 2, write: 3, read: 4, x: 5 }, '<b>': { calls: 1, input: 1, output: 1, write: 1, read: 1 }, bad: { calls: -1 } } }, things: [{ id: `n${'a'.repeat(12)}`, label: 'Sofa', ...place }, { id: 'x', label: 'y', ...place }, { id: `n${'b'.repeat(12)}`, label: '', ...place }] });  // a newer state undoes none of it
+  send({ ...about(now, two), usage: { chats: 1, runs: [{ id: '2026_chat_1', title: 'A\nlap', began: 5, ended: 9, working: 3, driving: -1, models: {}, secret: 1 }, { id: '../x', began: 1, ended: 2 }, { id: 'y', began: 3, ended: 2 }], models: { 'claude-opus-5-5': { calls: 3, input: 1, output: 2, write: 3, read: 4, x: 5 }, '<b>': { calls: 1, input: 1, output: 1, write: 1, read: 1 }, bad: { calls: -1 } } }, things: [{ id: `n${'a'.repeat(12)}`, label: 'Sofa', ...place }, { id: 'x', label: 'y', ...place }, { id: `n${'b'.repeat(12)}`, label: '', ...place }] });  // a newer state undoes none of it
   for (let i = 0; i < 100 && (await listed())[0].n !== two; i += 1) await new Promise((r) => setTimeout(r, 10));
   const [newer] = await listed();
   assert.deepEqual([newer.name, newer.number, newer.things.map((t) => t.label), Object.keys(newer.edits).length], ['Home, 1st floor', 2, ['Sofa'], 2]);
-  assert.deepEqual(newer.usage, { chats: 1, models: { 'claude-opus-5-5': { calls: 3, input: 1, output: 2, write: 3, read: 4 } } });
+  assert.deepEqual(newer.usage, { chats: 1, runs: [{ id: '2026_chat_1', title: 'A lap', began: 5, ended: 9, working: 3, driving: null, models: {} }], models: { 'claude-opus-5-5': { calls: 3, input: 1, output: 2, write: 3, read: 4 } } });
   assert.deepEqual(Object.keys((await post(now, 'things', { restore: true }))[1].edits), [mine]);
   assert.deepEqual((await post(now, 'things', { id: mine, gone: true, ...place }))[1].edits, {});
   send(about(now, one)); for (let i = 0; i < 100 && (await listed())[0].n !== one; i += 1) await new Promise((r) => setTimeout(r, 10));
