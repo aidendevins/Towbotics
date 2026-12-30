@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { API_URL, auth } from './Login';
 import { cost, money } from './prices';
-import { Space, cloud, eye, floorAt, free, ground, model, pieces, robot, seenAt, standing, thingAt, tidy, unnamed } from './space';
+import { Space, cloud, divide, eye, floorAt, free, ground, model, pieces, robot, seenAt, standing, thingAt, tidy, unnamed } from './space';
 
 const LINE = 'border-slate-200 dark:border-slate-800';
 const CARD = `rounded-xl border ${LINE} bg-white dark:bg-slate-900 shadow-sm`;
@@ -15,6 +15,12 @@ const MAIN = `rounded-lg bg-blue-600 hover:bg-blue-700 px-3 py-2 text-sm font-se
 const OTHER = `rounded-lg border ${LINE} hover:bg-slate-100 dark:hover:bg-slate-800 px-3 py-2 text-sm font-semibold disabled:opacity-40 ${FOCUS}`;
 const COMMON = ['Couch', 'Coffee table', 'Dining table', 'Chair', 'Desk', 'Bed', 'Kitchen island', 'Cabinet', 'Shelf', 'TV', 'Plant', 'Lamp', 'Fridge', 'Rug', 'Stairs', 'Wall'];
 const EDGE = 0.04;  // of the drawing, round the map
+
+/** What a note is about: its colour and its name. */
+const MARKS = { floor: ['#d98e04', 'On the floor'], tight_spot: ['#e24c42', 'Tight spot'], landmark: ['#3a7cd6', 'Landmark'], user: ['#8a5cd6', 'You told it'] };
+const FLOORS = [[0.16, 0.30, 0.46], [0.15, 0.36, 0.32], [0.35, 0.25, 0.45], [0.42, 0.31, 0.16], [0.42, 0.22, 0.28], [0.27, 0.36, 0.18], [0.14, 0.36, 0.42], [0.40, 0.24, 0.40]];  // of the rooms
+const brighter = (colour) => colour.map((v) => Math.min(1, v * 1.45 + 0.08));
+const inPage = (colour) => `rgb(${brighter(colour).map((v) => Math.round(v * 255)).join(' ')})`;
 
 const files = new Map();  // address -> what was read. The state of the map is part of the address
 export const forgetEnvironments = () => files.clear();
@@ -178,9 +184,87 @@ function Name({ one, names, onChange, onDone }) {
   );
 }
 
+const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+/**
+ * The rooms that Towbot knows, those on this map first: [{key, name, seen, notes, spots, colour}]. A room of the map that it has
+ * forgotten since is left out, and one that got another name or was merged is found by its earlier names.
+ */
+function roomsOf(one, known) {
+  const all = (known || []).map((room) => ({ ...room, key: room.id || room.name, spots: [] }));
+  for (const there of one.rooms || []) {
+    const room = all.find((r) => r.id === there.id) || all.find((r) => [r.name, ...(r.aliases || [])].some((name) => same(name, there.name)));
+    if (room) room.spots.push(...there.spots);
+    else if (!known) all.push({ key: there.id, name: there.name, notes: null, spots: [...there.spots] });  // the notes are still on their way
+  }
+  const here = all.filter((room) => room.spots.length).sort((a, b) => (a.key < b.key ? -1 : 1)).map((room, i) => ({ ...room, colour: FLOORS[i % FLOORS.length] }));
+  return [...here, ...all.filter((room) => !room.spots.length)];
+}
+
+const upper = (words) => words.charAt(0).toUpperCase() + words.slice(1);
+const count = (notes) => (!notes ? '' : notes.length === 1 ? '1 note' : `${notes.length || 'No'} notes`);
+
+/** Beside the map: the rooms, or what Towbot noted in the one that was chosen. */
+function RoomNotes({ rooms, room, areas, says, unknown, choose, box }) {
+  if (room) {
+    const { notes } = room;
+    return (
+      <div ref={box} className="p-4 sm:p-5">
+        <button type="button" onClick={() => choose(null)} className={`text-sm font-semibold text-blue-600 dark:text-blue-400 hover:underline ${FOCUS}`}>All rooms</button>
+        <div aria-live="polite">
+          <h3 className="mt-3 font-semibold text-lg break-words flex items-baseline gap-2">
+            {room.colour && <span aria-hidden="true" className="w-3 h-3 flex-none rounded-sm" style={{ background: inPage(room.colour) }} />}<span className="min-w-0">{upper(room.name)}</span>
+          </h3>
+          <p className={`text-sm ${SOFT}`}>{[count(notes), room.seen && `last visit on ${day(room.seen)}`, !says && !areas.has(room.key) && 'not on this map'].filter(Boolean).join(', ')}</p>
+          {notes?.length > 0 && (
+            <ul className="mt-4 space-y-4">
+              {notes.map((note, n) => {
+                const [colour, kind] = MARKS[note.kind] || MARKS.landmark;
+                return (
+                  <li key={n} className="flex gap-3 text-sm">
+                    <span aria-hidden="true" className="mt-1 w-3.5 h-3.5 flex-none rounded" style={{ background: `${colour}47`, border: `2px ${note.sure ? 'solid' : 'dashed'} ${colour}` }} />
+                    <div className="min-w-0">
+                      <p className="font-semibold break-words">{note.label || upper(note.text)}</p>
+                      {note.label && <p className="text-slate-700 dark:text-slate-300 break-words">{upper(note.text)}</p>}
+                      <p className={`text-xs mt-0.5 ${SOFT}`}>{[kind, !note.sure && 'seen only once so far'].filter(Boolean).join(', ')}</p>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+          {notes?.length === 0 && <p className={`mt-4 text-sm ${SOFT}`}>None yet. Towbot notes what changes how it drives here, such as a tight gap or a rug that its wheels slip on.</p>}
+          {!notes && <p className={`mt-4 text-sm ${SOFT}`}>{unknown || 'Loading the notes…'}</p>}
+        </div>
+      </div>
+    );
+  }
+  const list = (some) => (
+    <ul className="-mx-2">
+      {some.map((r) => (
+        <li key={r.key}>
+          <button type="button" onClick={() => choose(r.key)} className={`w-full flex items-baseline gap-2.5 rounded-lg px-2 py-2 text-left text-sm hover:bg-slate-100 dark:hover:bg-slate-800 ${FOCUS}`}>
+            <span aria-hidden="true" className={`w-3 h-3 flex-none rounded-sm ${areas.has(r.key) ? '' : 'border border-slate-400 dark:border-slate-600'}`} style={areas.has(r.key) ? { background: inPage(r.colour) } : undefined} />
+            <span className="font-medium min-w-0 break-words mr-auto">{upper(r.name)}</span><span className={`flex-none ${SOFT}`}>{count(r.notes)}</span>
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+  const here = rooms.filter((r) => areas.has(r.key)), elsewhere = rooms.filter((r) => !areas.has(r.key));
+  return (
+    <div ref={box} className="p-4 sm:p-5">
+      <h3 className="font-semibold">Rooms</h3>
+      {here.length > 0 && <><p className={`mb-2 text-sm ${SOFT}`}>Click a room to see what Towbot noted there.</p>{list(here)}</>}
+      {!here.length && <p className={`mt-1 text-sm ${SOFT}`}>{says || 'Towbot recognised none of its rooms on this map.'}</p>}
+      {elsewhere.length > 0 && <><h4 className={`mt-4 mb-1 text-sm font-semibold ${SOFT}`}>{says ? 'All rooms' : 'Not on this map'}</h4>{list(elsewhere)}</>}
+    </div>
+  );
+}
+
 /** The rooms with straight walls, and in them the objects: those that have a name, and grey blocks for whatever else stands there. */
-function Clean({ one, onChange }) {
-  const canvas = useRef(null), names = useRef(null), space = useRef(null), shown = useRef(''), tapped = useRef(null), placed = useRef([]);
+function Clean({ one, known, unknown, onChange }) {
+  const canvas = useRef(null), names = useRef(null), space = useRef(null), shown = useRef(''), tapped = useRef(null), placed = useRef([]), side = useRef(null);
+  const [roomKey, setRoomKey] = useState(null);
   const [works, setWorks] = useState(true), [draft, setDraft] = useState(null), [busy, setBusy] = useState(false), [trouble, setTrouble] = useState('');
   const { file: map, problem } = useFile(one, 'map');
   const found = useMemo(() => map && tidy(pixelsOf(map), map.width, map.height, one), [map]);  // eslint-disable-line react-hooks/exhaustive-deps
@@ -188,14 +272,25 @@ function Clean({ one, onChange }) {
   const named = [...all.filter((t) => !t.gone && t.id !== chosen?.id), ...(chosen?.at && (chosen.id || !chosen.block) ? [chosen] : [])];
   const blocks = found ? free(found.blocks, all) : [], hidden = all.filter((t) => t.gone).length;
   const pick = (value) => { setDraft(value && { ...value, of: one.id }); setTrouble(''); };
+  const rooms = useMemo(() => roomsOf(one, known), [one, known]), where = JSON.stringify(rooms.filter((r) => r.spots.length).map((r) => [r.key, r.spots]));
+  const parts = useMemo(() => divide(found || {}, JSON.parse(where).map(([id, spots]) => ({ id, spots }))), [found, where]);  // both lists are read again and again, and seldom change
+  const areas = useMemo(() => new Map(parts.areas.map((area) => [area.id, area])), [parts]), room = rooms.find((r) => r.key === roomKey) || null;
+  const signs = rooms.filter((r) => areas.has(r.key));
+  // Why the list says nothing about this map, or null
+  const says = !known && !rooms.length ? unknown || 'Loading the rooms…' : !rooms.length ? 'Towbot knows no rooms yet. It names each new room that it drives into.'
+    : !found ? problem ? 'The map could not be loaded.' : 'Loading the map…' : !Array.isArray(one.rooms) ? 'Towbot has not looked for its rooms on this map.' : null;
+  const choose = (key) => {
+    setRoomKey(key);
+    if (key && !matchMedia('(min-width: 1024px)').matches) requestAnimationFrame(() => side.current?.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' }));  // there it is below the map
+  };
 
-  placed.current = named;
+  placed.current = [...signs.map((r) => [...areas.get(r.key).middle, 0]), ...named.map((t) => [t.at[0], t.at[1], 0.6])];
   const label = () => {
     const { clientWidth, clientHeight } = canvas.current || {}, spots = names.current?.children;
     if (!clientWidth || spots.length !== placed.current.length) return;
     const matrix = eye(space.current.view, clientWidth / clientHeight);
-    placed.current.forEach((t, i) => {
-      const spot = seenAt(matrix, [t.at[0], t.at[1], 0.6]);
+    placed.current.forEach((at, i) => {
+      const spot = seenAt(matrix, at);
       spots[i].style.visibility = spot?.every((v) => v > 0.02 && v < 0.98) ? 'visible' : 'hidden';
       if (spot) [spots[i].style.left, spots[i].style.top] = spot.map((v) => `${(100 * v).toFixed(2)}%`);
     });
@@ -206,6 +301,7 @@ function Clean({ one, onChange }) {
     if (chosen?.placing) return void pick({ ...chosen, placing: false, at: [...place, chosen.at?.[2] ?? found?.turn ?? 0] });
     const thing = thingAt(named, place), block = !thing && thingAt(blocks, place);
     pick(thing || (block ? { ...block, label: '', block } : null));
+    if (!thing && !block) choose(parts.at(place));
   };
   useEffect(() => {
     space.current = new Space(canvas.current, { tap: (...at) => tapped.current(...at), painted: label });
@@ -214,7 +310,6 @@ function Clean({ one, onChange }) {
   }, []);  // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const drawing = space.current;
-    drawing.put('floor', found && ground(found));
     drawing.put('walls', found && standing(found, LOW));
     if (!found?.floor.length || shown.current === one.id) return;
     const reach = (at) => [Math.min(...found.floor.map((p) => p[at])), Math.max(...found.floor.map((p) => p[at]))], [x, y] = [reach('x'), reach('y')];
@@ -223,6 +318,12 @@ function Clean({ one, onChange }) {
     shown.current = one.id;
   }, [found, one.id]);
   useEffect(() => { space.current.put('robot', one.at && robot(one.at, BODY)); }, [one]);
+  const colours = JSON.stringify(signs.map((r) => [r.key, r.key === roomKey ? brighter(r.colour) : r.colour]));
+  useEffect(() => {
+    const out = ground({ floor: parts.rest });
+    for (const [key, colour] of JSON.parse(colours)) ground(areas.get(key), colour, out);
+    space.current.put('floor', out.length > 0 && out);
+  }, [parts, areas, colours]);
   useEffect(() => {
     const solids = [...named.flatMap((t) => model(t, t === chosen)), ...blocks.flatMap((b) => unnamed(b, chosen?.block === b))];
     space.current.put('things', solids.length > 0 && solids);
@@ -236,12 +337,19 @@ function Clean({ one, onChange }) {
   };
   const { id, at, size } = chosen || {};
   const words = !works ? 'This browser can’t draw in 3D (WebGL is off or missing).' : problem
-    || `${blocks.length ? `Grey blocks are things Towbot saw but can’t name. Tap one to name it. ` : ''}Drag to turn, scroll or pinch to zoom, Shift and drag (or two fingers) to move.`;
+    || `${signs.length > 1 ? 'Where two rooms are open to each other, the border is a guess. ' : ''}${blocks.length ? `Grey blocks are things Towbot saw but can’t name. Tap one to name it. ` : ''}Drag to turn, scroll or pinch to zoom, Shift and drag (or two fingers) to move.`;
   return (
-    <>
+    <div className="grid lg:grid-cols-[minmax(0,1fr)_20rem]">
+     <div className="min-w-0">
       <div className="relative overflow-hidden">
         <canvas ref={canvas} tabIndex={0} role="img" aria-label="The rooms and the objects in them. The arrow keys turn it, plus and minus zoom." className={`block w-full aspect-square sm:aspect-[4/3] ${chosen?.placing ? 'cursor-crosshair' : 'cursor-grab'} bg-[#10151c] ${FOCUS}`} />
         <div ref={names}>
+          {signs.map((r) => (
+            <button key={r.key} type="button" aria-pressed={r === room} onClick={() => choose(r === room ? null : r.key)}
+              className={`absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-full px-3 py-1 text-sm font-semibold whitespace-nowrap shadow ${FOCUS} ${r === room ? 'bg-blue-600 text-white' : 'bg-white text-slate-900 hover:bg-blue-50'}`}>
+              {upper(r.name)}{r.notes?.length > 0 && <span className={`ml-1.5 font-normal ${r === room ? 'text-blue-100' : 'text-slate-500'}`} aria-label={count(r.notes)}>{r.notes.length}</span>}
+            </button>
+          ))}
           {named.map((t) => <button key={t.id || 'new'} type="button" onClick={() => pick(t)} className={`absolute -translate-x-1/2 -translate-y-1/2 rounded-md px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap ${FOCUS} ${t === chosen ? 'bg-amber-400 text-slate-950' : 'bg-slate-950/75 text-white hover:bg-slate-950'}`}>{t.label || 'New'}</button>)}
         </div>
       </div>
@@ -273,12 +381,16 @@ function Clean({ one, onChange }) {
         {!chosen && hidden > 0 && <button type="button" disabled={busy} onClick={() => save({ restore: true })} className={OTHER}>Bring back {hidden} removed</button>}
         {!chosen && found && works && <button type="button" onClick={() => pick({ label: '', size: [0.6, 0.6], placing: true })} className={OTHER}>Add an object</button>}
       </div>
-    </>
+     </div>
+     <div className={`min-w-0 border-t lg:border-t-0 lg:border-l ${LINE} lg:relative`}>
+      <div className="lg:absolute lg:inset-0 lg:overflow-auto"><RoomNotes rooms={rooms} room={room} areas={areas} says={says} unknown={unknown} choose={choose} box={side} /></div>
+     </div>
+    </div>
   );
 }
 
 /** The maps that Towbot has made, one for each time its mapping began. The robot sends them by itself. */
-export default function Environments({ list, problem, onChange }) {
+export default function Environments({ list, rooms, roomsProblem, problem, onChange }) {
   const [id, setId] = useState(null), [view, setView] = useState('clean'), [later, setLater] = useState([]), [naming, setNaming] = useState(null);
   const one = list?.find((e) => e.id === id) || list?.[0], now = view === 'scan' && !one?.points ? 'walls' : view;
   const asks = one && (naming === one.id || (!one.name && !later.includes(one.id)));
@@ -318,7 +430,7 @@ export default function Environments({ list, problem, onChange }) {
                 </div>
               </div>
               {asks && <Name key={one.id} one={one} names={[...new Set(list.map((e) => e.name).filter(Boolean))]} onChange={onChange} onDone={() => { setNaming(null); setLater((ids) => [...ids, one.id]); }} />}
-              {now === 'clean' ? <Clean one={one} onChange={onChange} /> : now === 'flat' ? <Flat one={one} /> : <Solid one={one} view={now} />}
+              {now === 'clean' ? <Clean one={one} known={rooms} unknown={roomsProblem && `The rooms could not be loaded. ${roomsProblem}`} onChange={onChange} /> : now === 'flat' ? <Flat one={one} /> : <Solid one={one} view={now} />}
               <Cost one={one} />
             </section>
           </>
