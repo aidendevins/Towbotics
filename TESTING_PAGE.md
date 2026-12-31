@@ -5,7 +5,7 @@ Live view and chat, manual control, logs, and what Towbot knows how to do. `/adm
 | | On Towbot's Wi-Fi | Elsewhere |
 |---|---|---|
 | See everything, read the logs, press STOP | page password | page password |
-| Chat, arm, drive by hand | page password | page password and control password |
+| Chat, arm, drive by hand, make Towbot forget a lesson | page password | page password and control password |
 
 "On Towbot's Wi-Fi" means that the visitor and the robot reach the internet from the same public address.
 Manual control has **no collision guard**.
@@ -29,23 +29,30 @@ while the robot is off. Tests: `cd backend && npm test`.
 The Live tab is the robot's own page. Its Live view switches between what the LiDAR sees now and the SLAM map
 (`rax/services/dashboard/static/live.mjs` in the towbot repository). Only the placeholder for a robot that is off is made here.
 
-The Memory tab has two parts. The robot works both out by itself and sends them, so nothing here has to be edited when it learns something:
+The Memory tab shows the general memory: the general tasks, general skills and general primitives that Towbot can use again in any room, once they have
+worked on the robot (`services/memory.py` in the towbot repository). Tasks are built from skills, and skills from primitives. What it knows about one room is in the Environments tab. The robot works this out by itself and sends it, so nothing here has to be edited when it learns something. Single runs aren't
+shown. The primitives are the moves that its programmers gave it, so their numbers say how often they were used, not what it learned. A skill that
+Towbot has saved itself is drawn from one of its real runs. A piece of the main library shows an example drawing, and the card says so.
+A last section, "What holds everywhere", appears once people have taught Towbot something that is true in every room.
 
-- **Skills:** primitives, skills and tasks that Towbot can use again, once they have worked on the robot (`services/memory.py` in the towbot
-  repository). Single runs aren't shown. A skill that Towbot has saved itself is drawn from one of its real runs. A piece of the main library
-  shows an example drawing, and the card says so.
-- **Rooms:** a rough plan of each room that the user has named, drawn from the LiDAR, with obstacles, notes and where Towbot last stood in it
-  (`services/room_maps.py`). `frontend/src/RoomPlan.jsx` draws it. No pictures of the camera are ever sent.
+**Lessons.** When Towbot gets stuck or asks something, it keeps the answer, so that it doesn't have to ask again (`services/lessons.py` in the towbot
+repository). Those for one room are in the Environments tab, under "Skills for this room". "Forget this" beside a lesson asks once, and then has the robot
+forget it: `POST /api/testing/lessons/<id>/forget` goes to the robot like a request of its own pages, with the same permission. So the button is there only
+while Towbot is online and control is unlocked (on its Wi-Fi, or with the control password under Live). The robot sends no answer that is still in
+the person's own words, only what Towbot made of it. An older robot sends no lessons, so there is nothing to forget then.
 
 The Environments tab shows the SLAM map of each time that Towbot's mapping began: made clean with the objects in it, raw, in 3D, and with the 3D scan if there was one.
+In the clean view, a click on a room opens what people taught Towbot there and the notes that it made. The robot sends the names and notes of its rooms, and for each map some
+spots that are in each room (`services/room_maps.py`). `divide()` in `frontend/src/space.js` gives every piece of floor to the nearest of them, so in an
+open floor plan the border between two rooms is only about right. No pictures of the camera are ever sent.
 Names of environments and objects that people enter there stay on the website; the robot doesn't get them.
 The cost of an environment is the tokens of the chats in that time, times the list prices in `frontend/src/prices.js`. Change them there.
 The robot keeps them (`services/environments.py`, the last 40) and sends new and changed ones every 5 minutes. Here the last 60 stay in the
 table `testing_environments`, also when the robot no longer has them. They are floor plans of the home, so the note on privacy below counts
 for them too. `frontend/src/space.js` is a copy from the towbot repository.
 
-What the Memory tab shows is kept in the tables `testing_memory` and `testing_films`, so they can be read while the robot is off. A list is always replaced as a
-whole, so what is no longer true goes away here too. **Anybody with the page password can see the names, plans and notes of the rooms.** The
+What the Memory tab shows, and the notes and lessons of the rooms, are kept in the tables `testing_memory` and `testing_films`, so they can be read while the robot is off. A list is always replaced as a
+whole, so what is no longer true goes away here too. **Anybody with the page password can see the maps, the names and notes of the rooms, and the lessons.** The
 built-in password is in this public repository, so set `ADMIN_PASSWORD` on the server to keep them private.
 
 To cut the robot off from the website: `systemctl --user disable --now towbot-website` on the robot.

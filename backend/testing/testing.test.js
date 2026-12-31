@@ -10,7 +10,7 @@ Object.assign(process.env, { PORT: '0', RAILWAY_ENVIRONMENT: 'test', ADMIN_PASSW
 delete process.env.DATABASE_URL;
 const access = require('./access');
 const { server } = require('../server');
-let base, robot, heard, page;
+let base, robot, heard, page, says = 200;  // how the robot answers
 
 const call = async (path, { ip = AWAY, body, token = page, control, method } = {}) => {
   const reply = await fetch(base + path, { method: method || (body ? 'POST' : 'GET'), body: body && JSON.stringify(body), headers: {
@@ -28,7 +28,7 @@ const plug = async (key = KEY) => {
     heard.push(message);
     if (message.path) {
       const id = Buffer.alloc(4); id.writeUInt32BE(message.id);
-      socket.send(JSON.stringify({ id: message.id, status: 200, type: 'application/json' }));
+      socket.send(JSON.stringify({ id: message.id, status: says, type: 'application/json' }));
       socket.send(Buffer.concat([id, Buffer.from(JSON.stringify({ path: message.path, body: message.body }))]));
       socket.send(JSON.stringify({ id: message.id, end: true }));
     }
@@ -188,20 +188,85 @@ test('what Towbot knows stays there while it is off, and only that', async () =>
   assert.equal((await call(`/api/testing/memory/${film}`)).status, 404);
   assert.equal(heard.some((m) => m.want_films), false);
 });
-test('rooms are kept as lines, names and notes', async () => {
-  const plan = { size: [6, 4], outline: [[0, 0], [6, 0], [6, 4], [0, 4]], openings: [[6, 1, 6, 2], ['x', 1, 2, 3]], seen: [[0, 0, 6]], cell: 0.1, looks: 5,
-    things: [{ at: [1, 1], shape: [[1, 1], [2, 1], [2, 2]] }, { shape: [[1, 1]] }, null], picture: 'no' };
+test('rooms are kept as names and notes', async () => {
   const rug = { kind: 'floor', label: 'Rug: wheels slip', text: 'A thick rug', sure: false, at: [3, 2, 0, 1, 2], evidence: 'who was there' };
-  robot.send(JSON.stringify({ rooms: [{ name: 'Den', seen: 5, plan, robot: [1, 1, 0], notes: [rug, { text: 'By the door', at: [1e9, 0, 0, 1, 1], kind: 'boss' }, { kind: 'floor' }], chat: 'x' },
-    { name: 'Hall', plan: { size: [0, 1] }, robot: [1, 1, 1] }, { name: 5 }, null] }));
+  robot.send(JSON.stringify({ rooms: [{ id: 'den', name: 'Den', aliases: ['Study', 7], seen: 5, notes: [rug, { text: 'By the door', kind: 'boss' }, { kind: 'floor' }], chat: 'x' },
+    { id: '../x', name: 'Hall', plan: { size: [6, 4] }, robot: [1, 1, 1] }, { name: 5 }, null] }));  // the second one as an older robot sends it
   await until(() => robot.bufferedAmount === 0);
   await new Promise((r) => setTimeout(r, 50));
   const { rooms, items } = (await call('/api/testing/memory')).value;
   assert.deepEqual(rooms, [
-    { name: 'Den', seen: 5, robot: [1, 1, 0], plan: { size: [6, 4], outline: plan.outline, openings: [[6, 1, 6, 2]], seen: [[0, 0, 6]], cell: 0.1, looks: 5, things: [[[1, 1], [2, 1], [2, 2]]] },
-      notes: [{ kind: 'floor', label: 'Rug: wheels slip', text: 'A thick rug', sure: false, at: [3, 2, 0, 1, 2] }, { kind: 'landmark', label: '', text: 'By the door', sure: false, at: null }] },
-    { name: 'Hall', seen: null, plan: null, robot: null, notes: [] }]);
+    { id: 'den', name: 'Den', aliases: ['Study'], seen: 5,
+      notes: [{ kind: 'floor', label: 'Rug: wheels slip', text: 'A thick rug', sure: false }, { kind: 'landmark', label: '', text: 'By the door', sure: false }] },
+    { id: null, name: 'Hall', aliases: [], seen: null, notes: [] }]);
   assert.deepEqual(items.map((i) => i.name), ['orbit']);  // the other list stays
+});
+const LESSONS = ['a', 'b', 'c'].map((letter) => letter.repeat(12)), [STUCK, WAIT, SLOW] = LESSONS;
+const teach = async (rooms, everywhere) => {
+  robot.send(JSON.stringify({ rooms }));
+  if (everywhere) robot.send(JSON.stringify({ everywhere }));
+  await until(() => robot.bufferedAmount === 0);
+  await new Promise((r) => setTimeout(r, 50));
+};
+const taught = async () => { const { rooms, everywhere } = (await call('/api/testing/memory')).value; return [rooms.flatMap((r) => r.notes.map((n) => n.lesson)), everywhere.map((one) => one.lesson)]; };
+const DEN = [{ id: 'den', name: 'Den', notes: [{ kind: 'tight_spot', text: 'Back out', sure: true, lesson: STUCK }, { kind: 'floor', text: 'A rug', sure: true }] }];
+const ALL = [{ lesson: WAIT, text: 'Wait for the cat' }, { lesson: SLOW, text: 'Turn slowly' }];
+test('what people taught Towbot is kept with its id, and only that', async () => {
+  assert.deepEqual((await call('/api/testing/memory')).value.everywhere, []);  // an older robot doesn't send it
+  const odd = [true, 'x', STUCK.toUpperCase(), `${STUCK}0`, '../rooms', { toString: () => STUCK }, null];
+  await teach([{ ...DEN[0], notes: [...DEN[0].notes, ...odd.map((lesson, i) => ({ kind: 'user', text: `odd ${i}`, sure: true, lesson }))] }],
+    [{ ...ALL[0], text: `\0${'x'.repeat(400)}`, said: 'the words of a person', time: 5 }, ...odd.map((lesson) => ({ lesson, text: 'odd' })), { lesson: SLOW, text: '' }, { lesson: SLOW, text: 7 }, null, 5, ALL[1], ...Array(200).fill(ALL[1])]);
+  robot.terminate();
+  const { rooms, everywhere } = (await call('/api/testing/memory')).value;
+  assert.deepEqual(rooms[0].notes.slice(0, 2), DEN[0].notes.map((note) => ({ kind: note.kind, label: '', text: note.text, sure: true, ...(note.lesson && { lesson: note.lesson }) })));
+  assert.deepEqual(rooms[0].notes.slice(2).map((note) => [note.text, 'lesson' in note]), odd.map((_, i) => [`odd ${i}`, false]));
+  assert.deepEqual(everywhere.slice(0, 2), [{ lesson: WAIT, text: 'x'.repeat(300) }, ALL[1]]);
+  assert.ok(everywhere.length < 100);
+  robot = await plug();
+  await teach([{ ...DEN[0], notes: Array.from({ length: 80 }, (_, i) => ({ text: `note ${i}`, ...(i > 59 && { lesson: String(i).padStart(12, '0') }) })) }], 'nonsense');
+  assert.deepEqual((await taught()).map((some) => some.filter(Boolean).length), [20, 0]);  // 60 notes and 20 lessons, the most that a room has
+});
+test('forgetting a lesson needs the permission to control, and it is gone at once', async () => {
+  await teach(DEN, ALL);
+  const forget = (id, options) => call(`/api/testing/lessons/${id}/forget`, { body: {}, ...options });
+  assert.equal((await forget(STUCK, { token: null })).status, 401);
+  const refused = [await forget(STUCK), await forget(STUCK, { control: 'x.y' }), await call(`${await frame()}api/lessons/${STUCK}/forget`, { body: {} })];
+  for (const { status, value } of refused) assert.ok(status === 403 && /locked/.test(value.error));
+  for (const id of ['x', STUCK.toUpperCase(), `${STUCK}0`, '..%2frooms']) assert.equal((await forget(id, { ip: HOME })).status, 404, id);
+  assert(!heard.some((m) => m.path));  // the robot heard of none of it
+  says = 404;
+  try { assert.equal((await forget(STUCK, { ip: HOME })).status, 404); } finally { says = 200; }
+  assert.deepEqual(await taught(), [[STUCK, undefined], [WAIT, SLOW]]);
+  const { control } = (await call('/api/testing/unlock', { body: { password: process.env.CONTROL_PASSWORD } })).value;
+  assert.deepEqual((await forget(STUCK, { control })).value, { path: `/api/lessons/${STUCK}/forget`, body: {} });
+  assert.deepEqual(await taught(), [[undefined], [WAIT, SLOW]]);
+  assert.equal((await call(`${await frame()}api/lessons/${WAIT}/forget`, { ip: HOME, body: {} })).status, 200);  // on the robot's own page
+  assert.deepEqual(await taught(), [[undefined], [SLOW]]);
+  await teach([{ ...DEN[0], notes: DEN[0].notes.slice(1) }], ALL.slice(1));
+  assert.deepEqual(await taught(), [[undefined], [SLOW]]);
+  robot.terminate();
+  await until(() => robot.readyState === 3);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([(await forget(SLOW, { control })).status, (await taught())[1]], [503, [SLOW]]);
+});
+test('a database from before the lessons goes on working, and lessons are kept in it', async () => {
+  const { pool } = require('../db'), query = pool.query, rows = new Map(), made = [];
+  rows.set(2, { id: 2, items: [{ id: 'den', name: 'Den', aliases: [], seen: 5, notes: [{ kind: 'floor', label: '', text: 'A rug', sure: true }] }], updated: new Date(5) });
+  pool.query = async (text, values) => {
+    if (/^(CREATE|ALTER|DROP)/.test(text)) made.push(text);
+    if (/^INSERT INTO testing_memory/.test(text)) rows.set(values[0], { id: values[0], items: JSON.parse(values[1]), updated: new Date() });
+    return { rows: /^SELECT id, items/.test(text) ? [...rows.values(), { id: 9, items: ['of a newer version'], updated: new Date(6) }] : [] };
+  };
+  process.env.DATABASE_URL = 'pretend';
+  try {
+    assert.deepEqual(await taught(), [[undefined], []]);
+    await teach(DEN, ALL);
+    assert.deepEqual([rows.get(3).items, await taught()], [ALL, [[STUCK, undefined], [WAIT, SLOW]]]);
+    for (const id of [STUCK, SLOW]) assert.equal((await call(`/api/testing/lessons/${id}/forget`, { ip: HOME, body: {} })).status, 200);
+    await until(() => rows.get(3).items.length === 1);
+    assert.deepEqual(await taught(), [[undefined], [WAIT]]);
+    assert.ok([...rows.keys()].sort().join() === '2,3' && !/ALTER|DROP/.test(made.join()));
+  } finally { pool.query = query; delete process.env.DATABASE_URL; }
 });
 test('the maps of earlier runs stay there while Towbot is off, also when it has forgotten them', async () => {
   const PNG = Buffer.from('89504e470d0a1a0a00', 'hex'), scan = Buffer.concat([Buffer.from([1, 0, 0, 0]), Buffer.alloc(13)]);
@@ -227,16 +292,25 @@ test('the maps of earlier runs stay there while Towbot is off, also when it has 
   for (const bad of [{ label: ' ', ...place }, { label: 'x', at: [1, 2], size: [1, 1] }, { label: 'x', at: [1, 2, 3], size: [1, -1] }, { id: '__proto__', label: 'x', ...place }, { id: `w${'0'.repeat(12)}`, label: 'x', ...place }]) assert.equal((await post(now, 'things', bad))[0], 400);
   assert.equal((await post('20200101T000000Z-aaaaaaaa', 'name', { name: 'x' }))[0], 404);
   assert.equal((await post(now, 'name', { name: 'x' }, null))[0], 401);
-  send({ ...about(now, two), usage: { chats: 1, runs: [{ id: '2026_chat_1', title: 'A\nlap', began: 5, ended: 9, working: 3, driving: -1, models: {}, secret: 1 }, { id: '../x', began: 1, ended: 2 }, { id: 'y', began: 3, ended: 2 }], models: { 'claude-opus-5-5': { calls: 3, input: 1, output: 2, write: 3, read: 4, x: 5 }, '<b>': { calls: 1, input: 1, output: 1, write: 1, read: 1 }, bad: { calls: -1 } } }, things: [{ id: `n${'a'.repeat(12)}`, label: 'Sofa', ...place }, { id: 'x', label: 'y', ...place }, { id: `n${'b'.repeat(12)}`, label: '', ...place }] });  // a newer state undoes none of it
+  send({ ...about(now, two), usage: { chats: 1, runs: [{ id: '2026_chat_1', title: 'A\nlap', began: 5, ended: 9, working: 3, driving: -1, models: {}, secret: 1 }, { id: '../x', began: 1, ended: 2 }, { id: 'y', began: 3, ended: 2 }], models: { 'claude-opus-5-5': { calls: 3, input: 1, output: 2, write: 3, read: 4, x: 5 }, '<b>': { calls: 1, input: 1, output: 1, write: 1, read: 1 }, bad: { calls: -1 } } }, things: [{ id: `n${'a'.repeat(12)}`, label: 'Sofa', ...place }, { id: 'x', label: 'y', ...place }, { id: `n${'b'.repeat(12)}`, label: '', ...place }],
+    rooms: [{ id: 'den', name: ' Den ', spots: [[1, 2], [1, 'x'], [3, 4, 5], [-6, 7.5]], notes: 'x' }, { id: '../den', name: 'x', spots: [[1, 2]] }, { id: 'hall', name: 'Hall', spots: [] }, null] });  // a newer state undoes none of it
   for (let i = 0; i < 100 && (await listed())[0].n !== two; i += 1) await new Promise((r) => setTimeout(r, 10));
-  const [newer] = await listed();
+  const [newer, older] = await listed();
   assert.deepEqual([newer.name, newer.number, newer.things.map((t) => t.label), Object.keys(newer.edits).length], ['Home, 1st floor', 2, ['Sofa'], 2]);
+  assert.deepEqual([older.rooms, newer.rooms], [null, [{ id: 'den', name: 'Den', spots: [[1, 2], [-6, 7.5]] }]]);
   assert.deepEqual(newer.usage, { chats: 1, runs: [{ id: '2026_chat_1', title: 'A lap', began: 5, ended: 9, working: 3, driving: null, plan: false, models: {} }], models: { 'claude-opus-5-5': { calls: 3, input: 1, output: 2, write: 3, read: 4 } } });
   assert.deepEqual(Object.keys((await post(now, 'things', { restore: true }))[1].edits), [mine]);
   assert.deepEqual((await post(now, 'things', { id: mine, gone: true, ...place }))[1].edits, {});
   send(about(now, one)); for (let i = 0; i < 100 && (await listed())[0].n !== one; i += 1) await new Promise((r) => setTimeout(r, 10));
   robot.send(JSON.stringify({ environments: { [now]: two } }));  // it has grown, and the old one is gone from the robot
   assert.deepEqual(await wanted(), [now]);
+  const here = require('./environments'), before = about(old, one);
+  assert.deepEqual(await here.missing({ [old]: one, [now]: one }), []);
+  await here.save(before, PNG.toString('base64'), scan.toString('base64'));
+  delete here.kept.get(old).about.rooms;  // as an earlier version of this website kept it
+  assert.deepEqual(await here.missing({ [old]: one, [now]: one }), [old]);
+  await here.save(before, PNG.toString('base64'), scan.toString('base64'));
+  assert.deepEqual(await here.missing({ [old]: one, [now]: one }), []);
   robot.close();
   assert.equal((await listed()).length, 2);
   const get = (path) => fetch(`${base}/api/testing/environments/${path}`, { headers: { authorization: `Bearer ${page}` } });

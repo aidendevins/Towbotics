@@ -13,6 +13,7 @@ let robot = null;              // {socket, ip, since}
 let driver = null;             // the browser that drives by hand
 let last = 0;
 const waiting = new Map();     // id -> the answer to a visitor
+const FORGET = /^\/api\/lessons\/([0-9a-f]{12})\/forget$/;
 
 const online = () => Boolean(robot);
 const tell = (value) => robot && robot.socket.send(JSON.stringify(value));
@@ -30,7 +31,7 @@ function pass(req, res, path, origins) {
   if (!robot) return res.status(503).json({ error: 'Towbot is not connected to the website.' });
   const id = last = (last % 0xffffffff) + 1;
   const late = setTimeout(() => { finish(id); if (!res.headersSent) res.status(504).json({ error: 'No answer from Towbot.' }); }, PATIENCE);
-  waiting.set(id, { res, late, origins });
+  waiting.set(id, { res, late, origins, forgets: req.method === 'POST' && FORGET.exec(path)?.[1] });
   res.on('close', () => { if (waiting.has(id)) { finish(id); tell({ cancel: id }); } });
   tell({ id, path, accept: req.headers.accept, last: req.headers['last-event-id'], ...(req.method === 'POST' ? { body: req.body || {} } : {}) });
 }
@@ -68,6 +69,7 @@ function hear(data, binary) {
       one.res.end();
     } else {
       clearTimeout(one.late);
+      if (one.forgets && message.status === 200) memory.forget(one.forgets).catch((error) => console.error('[testing] memory:', error.message));
       one.res.writeHead(message.status, { ...HEADERS(one.origins), 'Content-Type': message.type });
       one.res.flushHeaders();
     }
@@ -90,6 +92,8 @@ function hear(data, binary) {
     });
   } else if (message.rooms) {
     remember('rooms', () => memory.saveRooms(message.rooms));
+  } else if (message.everywhere) {
+    remember('everywhere', () => memory.saveEverywhere(message.everywhere));
   } else if (message.environments) {
     environments.missing(message.environments).then((want) => want.length && tell({ want_environments: want })).catch((error) => console.error('[testing] environments:', error.message));
   } else if (message.environment) {

@@ -15,11 +15,3 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 }
-
-/* The floor plan of a room (RoomPlan.jsx) draws itself when it is opened. */
-@media (prefers-reduced-motion: no-preference) {
-  .plan-walls { animation: plan-walls 1s ease-out; }
-  .plan-floor { animation: plan-floor 0.9s 0.3s ease-out backwards; }
-}
-@keyframes plan-walls { from { stroke-dasharray: 1; stroke-dashoffset: 1; } to { stroke-dasharray: 1; stroke-dashoffset: 0; } }
-@keyframes plan-floor { from { opacity: 0; } to { opacity: 1; } }

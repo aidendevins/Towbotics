@@ -4,10 +4,11 @@
 // In the database, or in memory.
 const crypto = require('crypto');
 const { pool } = require('../db');
+const { ROOM } = require('./memory');
 
 const ID = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/, STATE = /^[0-9a-f]{16}$/;
 const MOST = 60, MAP = 1 << 20, SCAN = 2 << 20;  // environments, and bytes of each
-const NAME = 60, LABEL = 40, THINGS = 200;  // characters, and objects of one environment
+const NAME = 60, LABEL = 40, THINGS = 200, ROOMS = 60, SPOTS = 60;  // characters; objects and rooms of one environment, and spots of a room
 const kept = new Map();  // id -> {about, map, scan, number, edits}, when there is no database
 const stored = () => Boolean(process.env.DATABASE_URL);
 let ready = null;
@@ -31,6 +32,11 @@ function thing(value) {
 /** Those that the robot recognised. */
 const things = (value) => (Array.isArray(value) ? value.slice(0, THINGS) : []).filter((one) => /^[nu][0-9a-f]{12}$/.test(String(one?.id)) && thing(one)).map((one) => ({ id: one.id, ...thing(one) }));
 
+/** Where the rooms are on the map that the robot knows: [{id, name, spots: [[x, y]]}]. Null if it hasn't looked for them. */
+const rooms = (value) => (Array.isArray(value) ? value.slice(0, ROOMS).filter((one) => typeof one?.id === 'string' && ROOM.test(one.id) && words(one.name, 80)).map((one) => ({
+  id: one.id, name: words(one.name, 80), spots: (Array.isArray(one.spots) ? one.spots : []).slice(0, SPOTS).map((spot) => numbers(spot, 2, 1000)).filter(Boolean),
+})).filter((one) => one.spots.length) : null);
+
 const count = (v) => Number.isSafeInteger(v) && v >= 0;
 /** {name of a model: {calls, input, output, write, read}} */
 function tokens(value) {
@@ -53,7 +59,7 @@ function usage(value) {
 function clean(about) {
   const size = numbers(about?.size, 2, 8000), origin = numbers(about?.origin, 2, 1000), { id, n, began, saved, cell, area } = about || {};
   if (!known(id) || !STATE.test(String(n)) || ![began, saved, cell, area].every(Number.isFinite) || !size?.every((v) => Number.isInteger(v) && v > 0) || !origin || cell <= 0) return null;
-  return { id, n: String(n), began, saved, cell, size, origin, at: numbers(about.at, 3, 1000), area, things: things(about.things), usage: usage(about.usage) };
+  return { id, n: String(n), began, saved, cell, size, origin, at: numbers(about.at, 3, 1000), area, things: things(about.things), rooms: rooms(about.rooms), usage: usage(about.usage) };
 }
 
 const bytes = (base64, most) => (typeof base64 === 'string' && base64.length <= most * 1.4 ? Buffer.from(base64, 'base64') : null);
@@ -61,7 +67,7 @@ const bytes = (base64, most) => (typeof base64 === 'string' && base64.length <= 
 /** From {id: n} those ids that aren't here in that state. */
 async function missing(have) {
   const offered = Object.entries(have && typeof have === 'object' ? have : {}).filter(([id, n]) => known(id) && STATE.test(String(n)));
-  const here = new Map((await list()).map((one) => [one.id, one.n]));
+  const here = new Map((await list()).map((one) => [one.id, 'rooms' in one ? one.n : null]));  // stored before this website knew rooms: ask again
   return offered.sort().reverse().slice(0, MOST).filter(([id, n]) => here.get(id) !== n).map(([id]) => id).reverse();  // the oldest first: they are numbered as they come
 }
 
@@ -133,4 +139,4 @@ async function file(id, what) {
   return (await pool.query(`SELECT ${what} AS file FROM testing_environments WHERE id = $1`, [id])).rows[0]?.file ?? null;
 }
 
-module.exports = { clean, run, missing, save, list, file, rename, change };
+module.exports = { clean, run, missing, save, list, file, rename, change, kept };

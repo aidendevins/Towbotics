@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { API_URL, Login, auth, pageToken, sendPassword, signOut, signedIn } from './Login';
 import Environments, { forgetEnvironments, lasting } from './Environments';
+import Lessons, { without } from './Lessons';
 import { cost, money, worthNote } from './prices';
-import RoomPlan, { MARKS } from './RoomPlan';
 import './index.css';
 
 const SERVER = API_URL.replace(/\/api\/?$/, '');
@@ -56,6 +56,8 @@ export default function Testing() {
   const [open, setOpen] = useState(null);
   const [memory, setMemory] = useState(null);
   const [memoryProblem, setMemoryProblem] = useState('');
+  const [gone, setGone] = useState([]);  // the lessons that were forgotten here
+  const known = useMemo(() => without(memory, gone), [memory, gone]);
   const [maps, setMaps] = useState(null);
   const [mapsProblem, setMapsProblem] = useState('');
 
@@ -109,6 +111,8 @@ export default function Testing() {
   const unlocked = () => { look(); openFrame(); };
   const small = tab === 'live';  // the robot's page has a list of its own at the left
   const online = Boolean(state?.online) && !problem;
+  // The same permission as on the robot's own pages, which the server checks. It waits longer for the robot than this page usually does.
+  const forget = online && state.control ? async (id) => { await ask(`/lessons/${id}/forget`, 'POST', 30000); setGone((ids) => [...ids, id]); } : null;
   const waiting = problem ? 'Website server not answering' : state ? 'No system detected' : 'Looking for Towbot…';
   return (
     <div className="h-[100dvh] flex flex-col lg:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 antialiased">
@@ -150,10 +154,10 @@ export default function Testing() {
           <div className={`h-full ${tab === 'live' ? '' : 'hidden'}`}>
             {!online ? <EmptyLive title={waiting} go={choose} /> : frame && <iframe key={frame} title="Towbot" src={frame} className="block w-full h-full border-0" />}
           </div>
-          {tab === 'environments' && <Environments list={maps} problem={mapsProblem} onChange={(one) => setMaps((all) => all?.map((e) => (e.id === one.id ? one : e)))} />}
+          {tab === 'environments' && <Environments list={maps} rooms={known?.rooms} forget={forget} roomsProblem={memoryProblem} problem={mapsProblem} onChange={(one) => setMaps((all) => all?.map((e) => (e.id === one.id ? one : e)))} />}
           {tab === 'manual' && <Manual online={online} waiting={waiting} allowed={Boolean(state?.control)} frame={frame} />}
           {tab === 'logs' && <Logs logs={logs} problem={logsProblem} open={open} show={show} close={() => setOpen(null)} />}
-          {tab === 'memory' && <Memory memory={memory} problem={memoryProblem} />}
+          {tab === 'memory' && <Memory memory={known} problem={memoryProblem} forget={forget} />}
         </main>
       </div>
     </div>
@@ -579,10 +583,15 @@ function Film({ item, title, moving, tick }) {
   );
 }
 
+// From a whole job down to a single move: tasks are built from skills, and skills from primitives.
 const KINDS = [
-  ['task', 'Tasks', 'Whole jobs, from start to finish'],
-  ['skill', 'Skills', 'Abilities that tasks are built from'],
-  ['primitive', 'Primitives', 'Single moves and readings that everything else is built from'],
+  ['task', 'General tasks', ['Whole jobs that somebody asks for, from start to finish, such as going once round a table. A task puts general skills in the right order.']],
+  ['skill', 'General skills', [
+    'The step between primitives and tasks. A skill is one ability that helps in many situations, in any room and with any object.',
+    ['What they are for', 'Situations that come up again and again. Two examples of what belongs here: looking all the way round when it is stuck or unsure where to go, and driving around an obstacle. Tasks use them, so no task has to solve the same problem anew.'],
+    ['How they are made', 'A skill combines a few primitives and checks the result on the way. Whatever differs from one time to the next, such as the object or the distance, is a setting. Some were written for Towbot. Others it wrote itself and saved because they worked: those say “Learned by itself”.'],
+  ]],
+  ['primitive', 'General primitives', ['Single moves and readings, such as driving straight, turning or reading the LiDAR. They are built in, and every skill is made of them. The numbers count how often they were used, not anything Towbot learned.']],
 ];
 const upper = (words) => words.charAt(0).toUpperCase() + words.slice(1);
 const titleOf = (name) => upper(name.replace(/-/g, ' '));
@@ -597,7 +606,7 @@ function optionOf({ name, type }) {
 function Known({ item, moving, tick }) {
   const title = titleOf(item.name), { seconds, metres } = item.best;
   const facts = [
-    item.tries > item.runs ? `Worked ${item.runs} of ${item.tries} times` : item.runs && `${item.tries ? 'Worked' : 'Done'} ${many(item.runs, 'time')}`,
+    item.layer === 'primitive' ? item.runs > 0 && `Used ${many(item.runs, 'time')}` : item.tries > item.runs ? `Worked ${item.runs} of ${item.tries} times` : item.runs && `${item.tries ? 'Worked' : 'Done'} ${many(item.runs, 'time')}`,
     item.rooms > 0 && `in ${many(item.rooms, 'room')}`,
     item.last && `last on ${shortDay(item.last)}`,
   ].filter(Boolean).join(', ');
@@ -630,13 +639,17 @@ function Known({ item, moving, tick }) {
 
 const Nothing = ({ children }) => <p className={`rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center text-sm ${SOFT}`}>{children}</p>;
 
-/** What Towbot can do again, sorted by layer. */
-function Skills({ memory }) {
+/** What Towbot can do again, sorted by layer, and what holds everywhere. */
+function Skills({ memory, forget }) {
+  const everywhere = memory.everywhere || [];  // an older server doesn't send it
   const [moving, setMoving] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
   return (
     <div className="space-y-8">
       <div className="flex flex-wrap items-center gap-3">
-        <p className={`mr-auto text-sm ${SOFT}`}>What Towbot can do again in other situations, once it has worked. Single runs are in the logs.</p>
+        <div className={`mr-auto max-w-3xl text-sm ${SOFT}`}>
+          <p><strong className="font-semibold text-slate-900 dark:text-white">General memory</strong>: what Towbot can do in any room, once it has worked. Tasks are built from skills, and skills from primitives.</p>
+          <p>What it knows about one room is with the maps, in the Environments tab. Single runs are in the logs.</p>
+        </div>
         {memory.items.some((item) => item.film) && <button type="button" onClick={() => setMoving(!moving)} className={PLAIN}>{moving ? 'Pause drawings' : 'Play drawings'}</button>}
       </div>
       {KINDS.map(([kind, name, about]) => {
@@ -644,7 +657,9 @@ function Skills({ memory }) {
         return (
           <section key={kind} aria-labelledby={`memory-${kind}`}>
             <h2 id={`memory-${kind}`} className="font-semibold">{name} <span className={`font-normal ${SOFT}`}>{known.length}</span></h2>
-            <p className={`mb-3 text-sm ${SOFT}`}>{about}</p>
+            <div className={`mt-1 mb-3 max-w-3xl space-y-1 text-sm ${SOFT}`}>
+              {about.map((part) => (typeof part === 'string' ? <p key={part}>{part}</p> : <p key={part[0]}><strong className="font-semibold text-slate-700 dark:text-slate-200">{part[0]}:</strong> {part[1]}</p>))}
+            </div>
             {known.length ? (
               <ul className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                 {known.map((item) => <Known key={item.name} item={item} moving={moving} tick={memory} />)}
@@ -653,94 +668,26 @@ function Skills({ memory }) {
           </section>
         );
       })}
+      {everywhere.length > 0 && (
+        <section aria-labelledby="memory-everywhere" className="max-w-3xl">
+          <h2 id="memory-everywhere" className="font-semibold">What holds everywhere <span className={`font-normal ${SOFT}`}>{everywhere.length}</span></h2>
+          <p className={`mt-1 text-sm ${SOFT}`}>What people have taught Towbot that is true in every room, so that it doesn’t have to ask again.</p>
+          <Lessons lessons={everywhere} forget={forget} />
+        </section>
+      )}
     </div>
   );
 }
-
-/** The rooms that Towbot knows, each drawn from its LiDAR, with what it noted there. */
-function Rooms({ memory }) {
-  const [name, setName] = useState('');
-  const [chosen, setChosen] = useState(null);
-  const { rooms } = memory, room = rooms.find((one) => one.name === name) || rooms[0];
-  if (!room) return <Nothing>{memory.updated ? 'Towbot knows no rooms yet. Tell it in a chat which room it is in, and it starts to draw it.' : 'Towbot has not sent its memory yet'}</Nothing>;
-  const { plan, notes } = room;
-  const facts = [plan && `About ${plan.size[0].toFixed(1)} × ${plan.size[1].toFixed(1)} m`, plan && many(plan.things.length, 'obstacle'), room.seen && `last visit on ${shortDay(room.seen)}`].filter(Boolean).join(', ');
-  return (
-    <div className="space-y-5">
-      <ul className="flex gap-3 overflow-x-auto -mx-1 px-1 py-1" aria-label="Rooms">
-        {rooms.map((one) => (
-          <li key={one.name} className="flex-none">
-            <button type="button" aria-pressed={one === room} onClick={() => { setName(one.name); setChosen(null); }}
-              className={`block w-40 rounded-xl overflow-hidden border text-left bg-white dark:bg-slate-900 shadow-sm ${FOCUS} ${one === room ? 'border-blue-600 ring-2 ring-blue-600' : `${LINE} hover:border-slate-400 dark:hover:border-slate-600`}`}>
-              {one.plan ? <RoomPlan room={one} small /> : <span className={`h-[104px] grid place-items-center text-xs ${SOFT} bg-slate-100 dark:bg-slate-800`}>No plan yet</span>}
-              <span className="block px-3 py-2 text-sm font-semibold truncate">{one.name}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-      <section className={`${CARD} overflow-hidden`} aria-labelledby="room-name">
-        <div className={`px-4 sm:px-5 py-4 border-b ${LINE}`}>
-          <h2 id="room-name" className="text-lg font-semibold break-words">{room.name}</h2>
-          <p className={`text-sm ${SOFT}`}>{facts}</p>
-        </div>
-        <div className="grid lg:grid-cols-[minmax(0,1fr)_20rem]">
-          <div className="min-w-0">
-            {plan ? <RoomPlan key={room.name} room={room} chosen={chosen} choose={setChosen} /> : (
-              <p className={`p-8 text-center text-sm ${SOFT}`}>No plan yet. Towbot draws one as it drives around here, once you have told it that this is the {room.name.replace(/^the /i, '')}.</p>
-            )}
-          </div>
-          <div className={`border-t lg:border-t-0 lg:border-l ${LINE} p-4 sm:p-5 lg:max-h-[36rem] lg:overflow-auto`}>
-            <h3 className="font-semibold">Notes <span className={`font-normal ${SOFT}`}>{notes.length}</span></h3>
-            {notes.length ? (
-              <ul key={room.name} className="mt-3 space-y-1.5">
-                {notes.map((note, n) => {
-                  const [colour, kind] = MARKS[note.kind];
-                  return (
-                    <li key={n} onMouseEnter={() => note.at && setChosen(n)} onMouseLeave={() => setChosen(null)}
-                      className={`flex gap-3 rounded-lg p-2 -mx-2 ${chosen === n ? 'bg-slate-100 dark:bg-slate-800' : ''}`}>
-                      <span aria-hidden="true" className="mt-1 w-3.5 h-3.5 flex-none rounded" style={{ background: `${colour}47`, border: `2px ${note.sure ? 'solid' : 'dashed'} ${colour}` }} />
-                      <div className="min-w-0 text-sm">
-                        <p className="font-semibold break-words">{note.label || upper(note.text)}</p>
-                        {note.label && <p className="text-slate-700 dark:text-slate-300 break-words">{upper(note.text)}</p>}
-                        <p className={`text-xs mt-0.5 ${SOFT}`}>{[kind, !note.sure && 'seen only once so far', plan && !note.at && 'not on the plan'].filter(Boolean).join(', ')}</p>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : <p className={`mt-2 text-sm ${SOFT}`}>None yet. Towbot notes what changes how it drives here, such as a rug that its wheels slip on.</p>}
-          </div>
-        </div>
-        {plan && (
-          <p className={`px-4 sm:px-5 py-3 border-t ${LINE} text-xs ${SOFT}`}>
-            A rough plan from {many(plan.looks || 1, 'LiDAR scan')}. Striped parts have not been seen yet. The LiDAR looks about 20 cm above the floor, so flat things are only here if Towbot noted them.{room.robot && ' Towbot is drawn where it last stood in this room.'}
-          </p>
-        )}
-      </section>
-    </div>
-  );
-}
-
-const VIEWS = [['skills', 'Skills'], ['rooms', 'Rooms']];
 
 /** What Towbot remembers. The robot sends it by itself. */
-function Memory({ memory, problem }) {
-  const [view, setView] = useState('skills');
+function Memory({ memory, problem, forget }) {
   return (
     <div className="h-full overflow-auto">
       <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1 mr-auto" role="group" aria-label="What to show">
-            {VIEWS.map(([id, name]) => (
-              <button key={id} type="button" aria-pressed={view === id} onClick={() => setView(id)}
-                className={`rounded-md px-4 py-2 text-sm font-semibold ${FOCUS} ${view === id ? 'bg-white dark:bg-slate-950 shadow-sm' : `${SOFT} hover:text-slate-900 dark:hover:text-slate-100`}`}>{name}</button>
-            ))}
-          </div>
-          {memory?.updated && <p className={`text-sm ${SOFT}`}>Updated {new Date(memory.updated).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p>}
-        </div>
+        {memory?.updated && <p className={`text-sm ${SOFT}`}>Updated {new Date(memory.updated).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p>}
         {problem && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{problem}</p>}
         {!memory && !problem && <p className={`text-sm ${SOFT}`}>Loading…</p>}
-        {memory && (view === 'skills' ? <Skills memory={memory} /> : <Rooms memory={memory} />)}
+        {memory && <Skills memory={memory} forget={forget} />}
       </div>
     </div>
   );
