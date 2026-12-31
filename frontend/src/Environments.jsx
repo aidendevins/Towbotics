@@ -2,13 +2,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { API_URL, auth } from './Login';
 import Lessons from './Lessons';
 import { cost, money, worthNote } from './prices';
-import { Space, cloud, divide, eye, floorAt, free, ground, model, pieces, robot, seenAt, standing, thingAt, tidy, unnamed } from './space';
+import { Space, cloud, divide, eye, floorAt, free, ground, model, pieces, robot, seenAt, standing, surface, thingAt, tidy, unnamed } from './space';
 
 const LINE = 'border-slate-200 dark:border-slate-800';
 const CARD = `rounded-xl border ${LINE} bg-white dark:bg-slate-900 shadow-sm`;
 const SOFT = 'text-slate-500 dark:text-slate-400';
 const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600';
-const VIEWS = [['clean', 'Clean view'], ['flat', 'Raw map'], ['walls', '3D map'], ['scan', '3D scan']];
+const VIEWS = [['clean', 'Clean view'], ['flat', 'Raw map'], ['walls', '3D map'], ['scan', 'Quick 3D scan'], ['full', 'Full 3D scan']];
 const BODY = { front: 0.229, rear: 0.229, half: 0.394 };  // metres from the LiDAR, as in the towbot repository
 const LOW = 0.35;  // metres that walls stand high in the clean view, so as not to hide the objects
 const FIELD = `rounded-lg border ${LINE} bg-white dark:bg-slate-950 px-3 py-2 text-base sm:text-sm ${FOCUS}`;
@@ -28,8 +28,8 @@ export const forgetEnvironments = () => files.clear();
 function get(one, what) {
   const key = `${one.id}/${what}?n=${one.n}`;
   if (!files.has(key)) {
-    const file = fetch(`${API_URL}/testing/environments/${key}`, { headers: auth(), signal: AbortSignal.timeout(30000) })
-      .then((reply) => { if (!reply.ok) throw new Error('This map can’t be loaded.'); return what === 'map' ? reply.blob().then(createImageBitmap) : reply.arrayBuffer().then(cloud); });
+    const file = fetch(`${API_URL}/testing/environments/${key}`, { headers: auth(), signal: AbortSignal.timeout(60000) })
+      .then((reply) => { if (!reply.ok) throw new Error('This map can’t be loaded.'); return what === 'map' ? reply.blob().then(createImageBitmap) : reply.arrayBuffer().then(what === 'full' ? surface : cloud); });
     files.set(key, file);
     file.catch(() => files.delete(key));
     if (files.size > 80) files.delete(files.keys().next().value);
@@ -119,7 +119,8 @@ function Flat({ one, small }) {
 function Solid({ one, view }) {
   const canvas = useRef(null), space = useRef(null), shown = useRef('');
   const [works, setWorks] = useState(true);
-  const { file: map, problem } = useFile(one, 'map'), scan = useFile(one, 'scan', view === 'scan' && one.points > 0);
+  const { file: map, problem } = useFile(one, 'map'), quick = useFile(one, 'scan', view === 'scan' && one.points > 0), full = useFile(one, 'full', view === 'full' && Boolean(one.full));
+  const scan = view === 'full' ? full : view === 'scan' ? quick : {};
   useEffect(() => {
     space.current = new Space(canvas.current);
     shown.current = '';
@@ -138,9 +139,9 @@ function Solid({ one, view }) {
       shown.current = one.id;
     }
   }, [map, one, view]);
-  useEffect(() => { space.current.putCloud(view === 'scan' ? scan.file || null : null); }, [scan.file, view]);
+  useEffect(() => { space.current.putCloud(scan.file || null); }, [scan.file, view]);
   const words = !works ? 'This browser can’t draw in 3D (WebGL is off or missing).' : problem || scan.problem
-    || `${view === 'scan' && scan.file ? `${scan.file.count.toLocaleString('en')} points from the depth camera. ` : ''}Drag to turn, scroll or pinch to zoom, Shift and drag (or two fingers) to move.`;
+    || `${view === 'full' ? (scan.file ? `Taken ${day(one.full.at)}, ${time(one.full.at)}, from ${one.full.spots} ${one.full.spots === 1 ? 'stop' : 'stops'}. ` : 'Loading the scan… ') : scan.file ? `${scan.file.count.toLocaleString('en')} points from the depth camera. ` : ''}Drag to turn, scroll or pinch to zoom, Shift and drag (or two fingers) to move.`;
   return (
     <>
       <canvas ref={canvas} tabIndex={0} role="img" aria-label="The map in 3D. The arrow keys turn it, plus and minus zoom." className={`block w-full aspect-square sm:aspect-[4/3] cursor-grab bg-[#10151c] ${FOCUS}`} />
@@ -454,7 +455,9 @@ export default function Environments({ list, mapping, rooms, forget, roomsProble
   const [id, setId] = useState(null), [view, setView] = useState('clean'), [later, setLater] = useState([]), [naming, setNaming] = useState(null);
   const places = useMemo(() => gathered(list), [list]);
   const place = places.find((p) => p.runs.some((e) => e.id === id)) || places.find((p) => p.runs.some((e) => e.id === mapping)) || places[0];
-  const one = place?.runs.find((e) => e.id === id) || place?.fullest, live = (e) => e.id === mapping, now = view === 'scan' && !one?.points ? 'walls' : view;
+  const one = place?.runs.find((e) => e.id === id) || place?.fullest, live = (e) => e.id === mapping, now = (view === 'scan' && !one?.points) || (view === 'full' && !one?.full) ? 'walls' : view;
+  const scanned = place?.runs.filter((e) => e.full).sort((a, b) => b.full.at - a.full.at)[0], coming = place?.runs.some((e) => e.coming);
+  const without = { scan: one && !one.points && 'No 3D scan was made with this map', full: !scanned && (coming ? 'The full 3D scan is on its way from Towbot' : 'Ask Towbot in the chat: “Do a full 3D scan”') };
   const asks = one && (naming === one.place || (!one.name && !later.includes(one.place)));
   return (
     <div className="h-full overflow-auto">
@@ -486,17 +489,18 @@ export default function Environments({ list, mapping, rooms, forget, roomsProble
                 </div>
                 <div className="inline-flex flex-wrap rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1" role="group" aria-label="How to show it">
                   {VIEWS.map(([key, name]) => (
-                    <button key={key} type="button" aria-pressed={now === key} disabled={key === 'scan' && !one.points} title={key === 'scan' && !one.points ? 'No 3D scan was made with this map' : undefined} onClick={() => setView(key)}
+                    <button key={key} type="button" aria-pressed={now === key} disabled={Boolean(without[key])} title={without[key] || undefined} onClick={() => { if (key === 'full' && !one.full) setId(scanned.id); setView(key); }}
                       className={`rounded-md px-3 py-1.5 text-sm font-semibold disabled:opacity-40 ${FOCUS} ${now === key ? 'bg-white dark:bg-slate-950 shadow-sm' : SOFT}`}>{name}</button>
                   ))}
                 </div>
               </div>
+              {!scanned && <p className={`px-4 sm:px-5 py-2 border-b ${LINE} text-xs ${SOFT}`}>{without.full}{coming ? '.' : ' to get a detailed model of this place.'}</p>}
               {place.runs.length > 1 && (
                 <div className={`px-4 sm:px-5 py-3 border-b ${LINE} flex flex-wrap items-center gap-2 text-sm`} role="group" aria-label="Maps of this place">
                   <span className={`mr-1 ${SOFT}`}>{place.runs.length} maps of this place:</span>
                   {place.runs.map((e) => (
                     <button key={e.id} type="button" aria-pressed={e === one} onClick={() => setId(e.id)} className={`rounded-full border px-3 py-1 ${FOCUS} ${e === one ? 'border-blue-600 text-blue-700 dark:text-blue-300 font-semibold' : `${LINE} hover:bg-slate-100 dark:hover:bg-slate-800`}`}>
-                      {day(e.began)}, {time(e.began)}{live(e) && <>, <Live /></>}{e === place.fullest && ', most complete'}
+                      {day(e.began)}, {time(e.began)}{live(e) && <>, <Live /></>}{e === place.fullest && ', most complete'}{e.full && ', full 3D scan'}
                     </button>
                   ))}
                 </div>

@@ -355,7 +355,7 @@ test('the maps of earlier runs stay there while Towbot is off, also when it has 
   const here = require('./environments'), before = about(old, one);
   assert.deepEqual(await here.missing({ [old]: one, [now]: one }), []);
   await here.save(before, PNG.toString('base64'), scan.toString('base64'));
-  delete here.kept.get(old).about.rooms;  // as an earlier version of this website kept it
+  delete here.kept.get(old).about.rooms; delete here.kept.get(old).about.full;  // as an earlier version of this website kept it
   assert.deepEqual(await here.missing({ [old]: one, [now]: one }), [old]);
   await here.save(before, PNG.toString('base64'), scan.toString('base64'));
   assert.deepEqual(await here.missing({ [old]: one, [now]: one }), []);
@@ -366,6 +366,27 @@ test('the maps of earlier runs stay there while Towbot is off, also when it has 
   assert.deepEqual([map.headers.get('content-type'), Buffer.from(await map.arrayBuffer())], ['image/png', PNG]);
   assert.deepEqual(Buffer.from(await (await get(`${old}/scan`)).arrayBuffer()), scan);
   for (const path of [`${now}/scan`, `${old}/about`, `${old.replace('a', 'b')}/map`]) assert.equal((await get(path)).status, 404, path);
+});
+test('a full 3D scan comes by itself, is offered once it is here, and is asked for again if it got lost', async () => {
+  const here = require('./environments'), zlib = require('zlib'), png = Buffer.from('89504e470d0a1a0a00', 'hex').toString('base64');
+  const id = '20270102T041756Z-cccccccc', n = '3'.repeat(16), scan = { n: 'abcdef01', points: 1, at: 9, shots: 12, spots: 1, cell: 0.02 };
+  const about = { id, n, began: 5, saved: 9, cell: 0.05, size: [490, 519], origin: [-5, -10], area: 1, full: { ...scan, seconds: 40 } };
+  const raw = Buffer.alloc(16 + 9); raw.write('TBS1'); raw.writeUInt32LE(1, 4);
+  const file = zlib.deflateSync(raw), one = async () => (await here.list()).find((e) => e.id === id);
+  assert.equal(await here.save(about, png, null), id);  // it wants the file
+  assert.deepEqual([(await one()).full, (await one()).coming, await here.file(id, 'full')], [null, true, null]);
+  assert.deepEqual(await here.missing({ [id]: n }), [id]);  // it may have got lost on the way
+  for (const bad of [Buffer.from('x'), zlib.deflateSync(raw.subarray(0, 20)), zlib.deflateSync(Buffer.alloc(30))]) await here.saveFull(id, scan.n, bad.toString('base64'));
+  await here.saveFull(id, '../x', file.toString('base64'));
+  assert.equal(await here.file(id, 'full'), null);
+  await here.saveFull(id, scan.n, file.toString('base64'));
+  assert.deepEqual([(await one()).full, (await one()).coming, await here.missing({ [id]: n })], [scan, false, []]);
+  assert.deepEqual(await here.file(id, 'full'), file);
+  assert.equal(await here.save({ ...about, n: '4'.repeat(16) }, png, null), null);  // the map has grown, the scan is the same
+  assert.deepEqual((await one()).full, scan);
+  assert.equal(await here.save({ ...about, full: { ...scan, n: 'abcdef02' } }, png, null), id);  // a newer scan
+  assert.equal((await here.save({ ...about, full: { n: 'x' } }, png, null)), null);
+  here.kept.delete(id);
 });
 test('text is cut between whole characters', () => {
   const [item] = require('./memory').clean([{ name: 'a', about: `\0${'x'.repeat(299)}😀y`, warning: 'a\ud83d' }]);

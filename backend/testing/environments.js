@@ -3,19 +3,21 @@
 // What people add on the page is kept beside it, so a newer state of the map doesn't undo it: a name, and changes to the objects.
 // In the database, or in memory.
 const crypto = require('crypto');
+const zlib = require('zlib');
+const { promisify } = require('util');
 const { pool } = require('../db');
 const { ROOM } = require('./memory');
 
 const ID = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/, STATE = /^[0-9a-f]{16}$/;
-const MOST = 60, MAP = 1 << 20, SCAN = 2 << 20;  // environments, and bytes of each
+const MOST = 60, MAP = 1 << 20, SCAN = 2 << 20, FULL = 5 << 20, OPENED = 60 << 20;  // environments, and bytes of each. OPENED: of a full scan, unpacked
 const NAME = 60, LABEL = 40, THINGS = 200, ROOMS = 60, SPOTS = 60;  // characters; objects and rooms of one environment, and spots of a room
-const kept = new Map();  // id -> {about, map, scan, number, edits}, when there is no database
+const kept = new Map();  // id -> {about, map, scan, full, full_n, number, edits}, when there is no database
 const stored = () => Boolean(process.env.DATABASE_URL);
 let ready = null;
 const table = () => (ready ||= (async () => {
   await pool.query(`CREATE TABLE IF NOT EXISTS testing_environments (
     id VARCHAR(40) PRIMARY KEY, about JSONB NOT NULL, map BYTEA NOT NULL, scan BYTEA)`);
-  await pool.query('ALTER TABLE testing_environments ADD COLUMN IF NOT EXISTS number INTEGER, ADD COLUMN IF NOT EXISTS edits JSONB');
+  await pool.query('ALTER TABLE testing_environments ADD COLUMN IF NOT EXISTS number INTEGER, ADD COLUMN IF NOT EXISTS edits JSONB, ADD COLUMN IF NOT EXISTS "full" BYTEA, ADD COLUMN IF NOT EXISTS full_n VARCHAR(8)');
   await pool.query(`UPDATE testing_environments AS e SET number = s.place
     FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY id) AS place FROM testing_environments) AS s WHERE e.id = s.id AND e.number IS NULL`);
 })().catch((error) => { ready = null; throw error; }));
@@ -55,11 +57,17 @@ function usage(value) {
   return { chats: value.chats, models: tokens(value.models), runs: (Array.isArray(value.runs) ? value.runs : []).slice(0, 40).map(run).filter(Boolean) };
 }
 
+/** About the full 3D scan that somebody asked for: {n: changes with its file, points, at, shots, spots, cell}, or null. */
+function fullScan(value) {
+  if (!/^[0-9a-f]{8}$/.test(String(value?.n)) || !['points', 'at', 'shots', 'spots'].every((key) => count(value[key])) || !(value.cell > 0 && value.cell < 1)) return null;
+  return Object.fromEntries(['n', 'points', 'at', 'shots', 'spots', 'cell'].map((key) => [key, value[key]]));
+}
+
 /** Only what the page shows, or null if it can't be shown. */
 function clean(about) {
   const size = numbers(about?.size, 2, 8000), origin = numbers(about?.origin, 2, 1000), { id, n, began, saved, cell, area } = about || {};
   if (!known(id) || !STATE.test(String(n)) || ![began, saved, cell, area].every(Number.isFinite) || !size?.every((v) => Number.isInteger(v) && v > 0) || !origin || cell <= 0) return null;
-  return { id, n: String(n), began, saved, cell, size, origin, at: numbers(about.at, 3, 1000), area, things: things(about.things), rooms: rooms(about.rooms), usage: usage(about.usage), ...(known(about.place) && about.place < id && { place: about.place }) };
+  return { id, n: String(n), began, saved, cell, size, origin, at: numbers(about.at, 3, 1000), area, things: things(about.things), rooms: rooms(about.rooms), usage: usage(about.usage), full: fullScan(about.full), ...(known(about.place) && about.place < id && { place: about.place }) };
 }
 
 const bytes = (base64, most) => (typeof base64 === 'string' && base64.length <= most * 1.4 ? Buffer.from(base64, 'base64') : null);
@@ -67,36 +75,51 @@ const bytes = (base64, most) => (typeof base64 === 'string' && base64.length <= 
 /** From {id: n} those ids that aren't here in that state. */
 async function missing(have) {
   const offered = Object.entries(have && typeof have === 'object' ? have : {}).filter(([id, n]) => known(id) && STATE.test(String(n)));
-  const here = new Map((await list()).map((one) => [one.id, 'rooms' in one ? one.n : null]));  // stored before this website knew rooms: ask again
+  const here = new Map((await list()).map((one) => [one.id, 'full' in one && !one.coming ? one.n : null]));  // stored before this website knew full scans, or its scan never came: ask again
   return offered.sort().reverse().slice(0, MOST).filter(([id, n]) => here.get(id) !== n).map(([id]) => id).reverse();  // the oldest first: they are numbered as they come
 }
 
+/** Returns the id if the full 3D scan of this map still has to be sent, else null. */
 async function save(sent, mapText, scanText) {
   const about = clean(sent), map = bytes(mapText, MAP);
-  if (!about || !map || map.length > MAP || map.toString('latin1', 0, 8) !== '\x89PNG\r\n\x1a\n') return;
+  if (!about || !map || map.length > MAP || map.toString('latin1', 0, 8) !== '\x89PNG\r\n\x1a\n') return null;
   let scan = bytes(scanText, SCAN);
   if (scan && (scan.length < 8 || scan.length !== 8 + 9 * scan.readUInt32LE(0))) scan = null;
   about.points = scan ? scan.readUInt32LE(0) : 0;
   if (!stored()) {
     const old = kept.get(about.id);
-    kept.set(about.id, { about, map, scan, number: old?.number ?? Math.max(0, ...[...kept.values()].map((e) => e.number)) + 1, edits: old?.edits ?? null });
+    kept.set(about.id, { ...old, about, map, scan, number: old?.number ?? Math.max(0, ...[...kept.values()].map((e) => e.number)) + 1, edits: old?.edits ?? null });
     for (const id of [...kept.keys()].sort().reverse().slice(MOST)) kept.delete(id);
-    return;
+    return about.full && about.full.n !== old?.full_n ? about.id : null;
   }
   await table();
   await pool.query(`INSERT INTO testing_environments (id, about, map, scan, number)
     VALUES ($1, $2, $3, $4, (SELECT COALESCE(MAX(number), 0) + 1 FROM testing_environments))
     ON CONFLICT (id) DO UPDATE SET about = $2, map = $3, scan = $4`, [about.id, JSON.stringify(about), map, scan]);
   await pool.query('DELETE FROM testing_environments WHERE id NOT IN (SELECT id FROM testing_environments ORDER BY id DESC LIMIT $1)', [MOST]);
+  const here = (await pool.query('SELECT full_n FROM testing_environments WHERE id = $1', [about.id])).rows[0];
+  return here && about.full && about.full.n !== here.full_n ? about.id : null;
 }
 
-const shown = ({ about, number, edits }) => ({ things: [], ...about, number, name: edits?.name || '', edits: edits?.things || {} });
+/** The full 3D scan of a map: a file that the page unpacks, see surface() in frontend/src/space.js. It comes by itself, because it is big. */
+async function saveFull(id, n, text) {
+  const file = known(id) && /^[0-9a-f]{8}$/.test(String(n)) && bytes(text, FULL);
+  if (!file || file.length > FULL) return;
+  const open = await promisify(zlib.inflate)(file, { maxOutputLength: OPENED }).catch(() => null);
+  if (!open || open.length < 16 || open.toString('latin1', 0, 4) !== 'TBS1' || open.length !== 16 + 9 * open.readUInt32LE(4) + 16 * open.readUInt32LE(8)) return;
+  if (!stored()) { if (kept.has(id)) Object.assign(kept.get(id), { full: file, full_n: n }); return; }
+  await table();
+  await pool.query('UPDATE testing_environments SET "full" = $2, full_n = $3 WHERE id = $1', [id, file, n]);
+}
+
+/** A full scan is offered once its file is here. Until then, `coming`. */
+const shown = ({ about, number, edits, full_n: here }) => ({ things: [], ...about, ...('full' in about && { full: about.full?.n === here ? about.full : null, coming: Boolean(about.full && about.full.n !== here) }), number, name: edits?.name || '', edits: edits?.things || {} });
 
 /** The newest first. The ids begin with the time. `edits` are the changes to `things`: {id: {label, at, size, gone}}. */
 async function list() {
   if (!stored()) return together([...kept.keys()].sort().reverse().map((id) => shown(kept.get(id))));
   await table();
-  return together((await pool.query('SELECT about, number, edits FROM testing_environments ORDER BY id DESC')).rows.map(shown));
+  return together((await pool.query('SELECT about, number, edits, full_n FROM testing_environments ORDER BY id DESC')).rows.map(shown));
 }
 
 /** Maps of one place get the same `place`, number and name. The robot recognises a place by its walls, and people by giving two maps the same name. */
@@ -124,7 +147,7 @@ function edit(id, change) {
   const next = turn.then(async () => {
     if (!known(id)) return null;
     if (stored()) await table();
-    const one = stored() ? (await pool.query('SELECT about, number, edits FROM testing_environments WHERE id = $1', [id])).rows[0] : kept.get(id);
+    const one = stored() ? (await pool.query('SELECT about, number, edits, full_n FROM testing_environments WHERE id = $1', [id])).rows[0] : kept.get(id);
     if (!one) return null;
     const edits = { name: one.edits?.name || '', things: { ...one.edits?.things } };
     change(edits);
@@ -156,12 +179,12 @@ const change = (id, body) => edit(id, ({ things: all }) => {
   all[ident] = gone ? { ...value, gone } : value;
 });
 
-/** what: 'map' (a PNG) or 'scan' (see cloud() in frontend/src/space.js) */
+/** what: 'map' (a PNG), 'scan' (see cloud() in frontend/src/space.js) or 'full' (see surface() there) */
 async function file(id, what) {
-  if (!known(id) || !['map', 'scan'].includes(what)) return null;
+  if (!known(id) || !['map', 'scan', 'full'].includes(what)) return null;
   if (!stored()) return kept.get(id)?.[what] ?? null;
   await table();
-  return (await pool.query(`SELECT ${what} AS file FROM testing_environments WHERE id = $1`, [id])).rows[0]?.file ?? null;
+  return (await pool.query(`SELECT "${what}" AS file FROM testing_environments WHERE id = $1`, [id])).rows[0]?.file ?? null;
 }
 
-module.exports = { known, clean, run, missing, save, list, file, rename, change, kept };
+module.exports = { known, clean, run, missing, save, saveFull, list, file, rename, change, kept };

@@ -322,6 +322,28 @@ export function cloud(buffer) {
   return { count, cell, places, colours: new Uint8Array(buffer, 8 + 6 * count, 3 * count) };
 }
 
+/** The surface of a full 3D scan: {count, places, colours, corners} for the drawing. See pack() in services/full_scan.py for the format. */
+export async function surface(buffer) {
+  const raw = await new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
+  const [mark, count, faces] = new Uint32Array(raw, 0, 3), step = new Float32Array(raw, 12, 1)[0];
+  if (mark !== 0x31534254 || raw.byteLength !== 16 + 9 * count + 16 * faces) throw new Error('not a surface');
+  const steps = new Int16Array(raw, 16, 3 * count), tints = new Uint8Array(raw, 16 + 6 * count, 3 * count);
+  const four = new DataView(raw, 16 + 9 * count), places = new Float32Array(3 * count), colours = new Uint8Array(3 * count), corners = new Uint32Array(6 * faces);
+  for (let n = 0; n < 3; n++) {
+    for (let i = 0, at = 0, tint = 0; i < count; i++) {
+      places[3 * i + n] = (at += steps[n * count + i]) * step;
+      colours[3 * i + n] = tint += tints[n * count + i];
+    }
+  }
+  const part = (n, i) => four.getInt32(4 * (n * faces + i), true);
+  for (let i = 0, a = 0; i < faces; i++) {
+    a += part(0, i);
+    corners.set([a, a + part(1, i), a + part(2, i), a, a + part(2, i), a + part(3, i)], 6 * i);
+  }
+  if (corners.some((c) => c >= count)) throw new Error('not a surface');
+  return { count, places, colours, corners };
+}
+
 // ----- looking at it ----------------------------------------------------------------------------------
 /** 4 × 4 matrix, columns first, from the eye that looks from `distance` at `middle`: turn round it, tilt above the floor (radians). */
 export function eye({ middle, distance, turn, tilt }, across) {
@@ -406,8 +428,9 @@ export class Space {
     this.draw();
   }
 
+  /** The points of cloud(), or the surface of surface(). */
   putCloud(points) {
-    if (this.points?.place) { this.gl?.deleteBuffer(this.points.place); this.gl?.deleteBuffer(this.points.colour); }
+    for (const buffer of [this.points?.place, this.points?.colour, this.points?.order]) if (buffer) this.gl?.deleteBuffer(buffer);
     this.points = points && { ...points, new: true };
     this.draw();
   }
@@ -453,17 +476,24 @@ export class Space {
     const p = this.points;
     if (p?.count) {
       if (p.new) {
-        [p.place, p.colour] = [p.places, p.colours].map((data) => { const buffer = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buffer); gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW); return buffer; });
+        const load = (data, kind) => { const buffer = gl.createBuffer(); gl.bindBuffer(kind, buffer); gl.bufferData(kind, data, gl.STATIC_DRAW); return buffer; };
+        [p.place, p.colour] = [p.places, p.colours].map((data) => load(data, gl.ARRAY_BUFFER));
+        p.order = p.corners && gl.getExtension('OES_element_index_uint') && load(p.corners, gl.ELEMENT_ARRAY_BUFFER);
         p.new = false;
       }
       gl.useProgram(this.dots);
       gl.uniformMatrix4fv(gl.getUniformLocation(this.dots, 'view'), false, matrix);
-      gl.uniform1f(gl.getUniformLocation(this.dots, 'size'), 1.35 * p.cell * high / (2 * Math.tan(0.4)));
+      gl.uniform1f(gl.getUniformLocation(this.dots, 'size'), 1.35 * (p.cell || 0.02) * high / (2 * Math.tan(0.4)));
       gl.bindBuffer(gl.ARRAY_BUFFER, p.place);
       attribute(this.dots, 'place', 3, gl.FLOAT, false, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, p.colour);
       attribute(this.dots, 'colour', 3, gl.UNSIGNED_BYTE, true, 0, 0);
-      gl.drawArrays(gl.POINTS, 0, p.count);
+      if (p.order) {  // from behind a surface isn't drawn, so one looks into the rooms through the walls in front
+        gl.enable(gl.CULL_FACE);
+        gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, p.order);
+        gl.drawElements(gl.TRIANGLES, p.corners.length, gl.UNSIGNED_INT, 0);
+        gl.disable(gl.CULL_FACE);
+      } else gl.drawArrays(gl.POINTS, 0, p.count);
     }
     this.painted?.();
   }

@@ -113,7 +113,12 @@ function hear(data, binary) {
     mapping = environments.known(message.now) ? message.now : null;
     environments.missing(message.environments).then((want) => want.length && tell({ want_environments: want })).catch((error) => console.error('[testing] environments:', error.message));
   } else if (message.environment) {
-    remember(`environment ${message.environment.id}`, () => environments.save(message.environment, message.map, message.scan), true);
+    remember(`environment ${message.environment.id}`, async () => {
+      const want = await environments.save(message.environment, message.map, message.scan);
+      if (want) tell({ want_full: [want] });
+    }, true);
+  } else if (message.full) {
+    remember(`full 3D scan ${message.full}`, () => environments.saveFull(message.full, message.n, message.file), true);
   } else if (message.film) {
     remember(message.film, () => memory.saveFilm(message.film, message.gif), true);  // the next list asks for it again
   }
