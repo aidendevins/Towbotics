@@ -687,9 +687,15 @@ function Known({ item, moving, tick }) {
 
 const Nothing = ({ children }) => <p className={`rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center text-sm ${SOFT}`}>{children}</p>;
 
+/** A note about something that went wrong, as one that can be shown and forgotten like a lesson. */
+const learned = ({ lesson, activity, room, cause, change, times, solved }) => ({
+  lesson, text: `${activity.replaceAll('-', ' ')}: ${cause}. ${solved ? 'What helped' : 'Next time'}: ${change}.`,
+  note: [room, solved ? 'Solved' : times > 1 && `Went wrong ${times} times`].filter(Boolean).join(' · '),
+});
+
 /** What Towbot can do again, sorted by layer, and what holds everywhere. */
 function Skills({ memory, forget }) {
-  const everywhere = memory.everywhere || [];  // an older server doesn't send it
+  const everywhere = memory.everywhere || [], failures = (memory.failures || []).map(learned);  // an older server doesn't send them
   const [moving, setMoving] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
   return (
     <div className="space-y-8">
@@ -721,6 +727,13 @@ function Skills({ memory, forget }) {
           <h2 id="memory-everywhere" className="font-semibold">What holds everywhere <span className={`font-normal ${SOFT}`}>{everywhere.length}</span></h2>
           <p className={`mt-1 text-sm ${SOFT}`}>What people have taught Towbot that is true in every room, so that it doesn’t have to ask again.</p>
           <Lessons lessons={everywhere} forget={forget} />
+        </section>
+      )}
+      {failures.length > 0 && (
+        <section aria-labelledby="memory-failures" className="max-w-3xl">
+          <h2 id="memory-failures" className="font-semibold">Learned from failure <span className={`font-normal ${SOFT}`}>{failures.length}</span></h2>
+          <p className={`mt-1 text-sm ${SOFT}`}>What went wrong, the likely cause, and what Towbot does differently the next time it tries the same thing.</p>
+          <Lessons lessons={failures} forget={forget} />
         </section>
       )}
     </div>

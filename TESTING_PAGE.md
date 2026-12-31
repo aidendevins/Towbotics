@@ -39,6 +39,8 @@ worked on the robot (`services/memory.py` in the towbot repository). Tasks are b
 shown. The primitives are the moves that its programmers gave it, so their numbers say how often they were used, not what it learned. A skill that
 Towbot has saved itself is drawn from one of its real runs. A piece of the main library shows an example drawing, and the card says so.
 A last section, "What holds everywhere", appears once people have taught Towbot something that is true in every room.
+"Learned from failure" appears once something went wrong and Towbot has said why: the likely cause, and what it does differently next time, or what helped
+(`services/failures.py`). Each can be forgotten like a lesson. The robot sends only its own words, never what a person said.
 
 **Lessons.** When Towbot gets stuck or asks something, it keeps the answer, so that it doesn't have to ask again (`services/lessons.py` in the towbot
 repository). Those for one room are in the Environments tab, under "Skills for this room". "Forget this" beside a lesson asks once, and then has the robot
