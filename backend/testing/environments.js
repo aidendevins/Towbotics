@@ -1,6 +1,8 @@
 // The SLAM maps that Towbot has made, one for each time its mapping began, so that they can be seen while it is off and compared.
 // The robot sends them (services/environments.py in the towbot repository). One that it no longer has stays here, up to MOST.
 // What people add on the page is kept beside it, so a newer state of the map doesn't undo it: a name, and changes to the objects.
+// Of a place with more than one map the robot also sends one that all of them are layered onto (services/whole_map.py): it has `maps`, where the zero
+// of each run is on it.
 // In the database, or in memory.
 const crypto = require('crypto');
 const zlib = require('zlib');
@@ -63,11 +65,17 @@ function fullScan(value) {
   return Object.fromEntries(['n', 'points', 'at', 'shots', 'spots', 'cell'].map((key) => [key, value[key]]));
 }
 
+/** On a whole map: {id of a run: [x, y, turn]}. Null on that of one run. */
+function runsOn(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return Object.fromEntries(Object.entries(value).slice(0, MOST).filter(([id, at]) => known(id) && numbers(at, 3, 1000)).map(([id, at]) => [id, numbers(at, 3, 1000)]));
+}
+
 /** Only what the page shows, or null if it can't be shown. */
 function clean(about) {
   const size = numbers(about?.size, 2, 8000), origin = numbers(about?.origin, 2, 1000), { id, n, began, saved, cell, area } = about || {};
   if (!known(id) || !STATE.test(String(n)) || ![began, saved, cell, area].every(Number.isFinite) || !size?.every((v) => Number.isInteger(v) && v > 0) || !origin || cell <= 0) return null;
-  return { id, n: String(n), began, saved, cell, size, origin, at: numbers(about.at, 3, 1000), area, things: things(about.things), rooms: rooms(about.rooms), usage: usage(about.usage), full: fullScan(about.full), ...(known(about.place) && about.place < id && { place: about.place }) };
+  return { id, n: String(n), began, saved, cell, size, origin, at: numbers(about.at, 3, 1000), area, things: things(about.things), rooms: rooms(about.rooms), usage: usage(about.usage), full: fullScan(about.full), ...(known(about.place) && (about.place < id || about.maps) && { place: about.place }), ...(runsOn(about.maps) && known(about.place) && { maps: runsOn(about.maps), more: count(about.more) ? about.more : 0 }) };
 }
 
 const bytes = (base64, most) => (typeof base64 === 'string' && base64.length <= most * 1.4 ? Buffer.from(base64, 'base64') : null);
@@ -89,14 +97,14 @@ async function save(sent, mapText, scanText) {
   if (!stored()) {
     const old = kept.get(about.id);
     kept.set(about.id, { ...old, about, map, scan, number: old?.number ?? Math.max(0, ...[...kept.values()].map((e) => e.number)) + 1, edits: old?.edits ?? null });
-    for (const id of [...kept.keys()].sort().reverse().slice(MOST)) kept.delete(id);
+    for (const id of [...kept.keys()].filter((each) => !kept.get(each).about.maps).sort().reverse().slice(MOST)) kept.delete(id);
     return about.full && about.full.n !== old?.full_n ? about.id : null;
   }
   await table();
   await pool.query(`INSERT INTO testing_environments (id, about, map, scan, number)
     VALUES ($1, $2, $3, $4, (SELECT COALESCE(MAX(number), 0) + 1 FROM testing_environments))
     ON CONFLICT (id) DO UPDATE SET about = $2, map = $3, scan = $4`, [about.id, JSON.stringify(about), map, scan]);
-  await pool.query('DELETE FROM testing_environments WHERE id NOT IN (SELECT id FROM testing_environments ORDER BY id DESC LIMIT $1)', [MOST]);
+  await pool.query("DELETE FROM testing_environments WHERE about->'maps' IS NULL AND id NOT IN (SELECT id FROM testing_environments WHERE about->'maps' IS NULL ORDER BY id DESC LIMIT $1)", [MOST]);
   const here = (await pool.query('SELECT full_n FROM testing_environments WHERE id = $1', [about.id])).rows[0];
   return here && about.full && about.full.n !== here.full_n ? about.id : null;
 }
@@ -113,7 +121,7 @@ async function saveFull(id, n, text) {
 }
 
 /** A full scan is offered once its file is here. Until then, `coming`. */
-const shown = ({ about, number, edits, full_n: here }) => ({ things: [], ...about, ...('full' in about && { full: about.full?.n === here ? about.full : null, coming: Boolean(about.full && about.full.n !== here) }), number, name: edits?.name || '', edits: edits?.things || {} });
+const shown = ({ about, number, edits, full_n: here }) => ({ things: [], ...about, ...('full' in about && { full: about.full?.n === here ? about.full : null, coming: Boolean(about.full && about.full.n !== here) }), number, name: edits?.name || '', edits: edits?.things || {}, ...(edits?.out && { out: true }) });
 
 /** The newest first. The ids begin with the time. `edits` are the changes to `things`: {id: {label, at, size, gone}}. */
 async function list() {
@@ -122,8 +130,23 @@ async function list() {
   return together((await pool.query('SELECT about, number, edits, full_n FROM testing_environments ORDER BY id DESC')).rows.map(shown));
 }
 
+/** What people changed on the single runs, where it is on the whole map. The newest run counts. */
+function inherited(whole, by) {
+  const found = {};
+  for (const [id, [x, y, turn]] of Object.entries(whole.maps).sort()) {
+    for (const [key, one] of Object.entries(by.get(id)?.edits || {})) {
+      const [ax, ay, angle] = one.at, [cos, sin] = [Math.cos(turn), Math.sin(turn)];
+      found[key] = { ...one, at: [x + cos * ax - sin * ay, y + sin * ax + cos * ay, angle + turn] };
+    }
+  }
+  return found;
+}
+
 /** Maps of one place get the same `place`, number and name. The robot recognises a place by its walls, and people by giving two maps the same name. */
-function together(maps) {
+function together(all) {
+  const by = new Map(all.map((one) => [one.id, one]));
+  // Two places may have turned out to be one: the whole map of the one that is gone is out of date
+  const maps = all.filter((one) => !one.maps || Object.keys(one.maps).every((id) => !by.has(id) || (by.get(id).place || id) === one.place)).map((one) => (one.maps ? { ...one, edits: { ...inherited(one, by), ...one.edits } } : one));
   const places = new Map(), names = new Map();
   for (const one of [...maps].reverse()) {  // the oldest first
     const place = one.place || one.id;
@@ -149,7 +172,7 @@ function edit(id, change) {
     if (stored()) await table();
     const one = stored() ? (await pool.query('SELECT about, number, edits, full_n FROM testing_environments WHERE id = $1', [id])).rows[0] : kept.get(id);
     if (!one) return null;
-    const edits = { name: one.edits?.name || '', things: { ...one.edits?.things } };
+    const edits = { name: one.edits?.name || '', things: { ...one.edits?.things }, ...(one.edits?.out && { out: true }) };
     change(edits);
     if (stored()) await pool.query('UPDATE testing_environments SET edits = $2 WHERE id = $1', [id, JSON.stringify(edits)]);
     else one.edits = edits;
@@ -168,16 +191,26 @@ async function rename(id, name) {
 }
 
 /** {id (none for a new one), label, at, size}; with gone: true it isn't an object, or not any more; {restore: true} brings those back. */
-const change = (id, body) => edit(id, ({ things: all }) => {
+async function change(id, body) {
+  const maps = await list(), whole = maps.find((one) => one.id === id && one.maps), from = whole ? inherited(whole, new Map(maps.map((one) => [one.id, one]))) : {};
+  if (whole && body?.restore === true) for (const run of Object.keys(whole.maps)) await changeOn(run, body);
+  return changeOn(id, body, from);
+}
+/** from: the changes on the runs of a whole map */
+const changeOn = (id, body, from = {}) => edit(id, ({ things: all }) => {
   if (body?.restore === true) return void Object.keys(all).forEach((key) => { if (all[key].gone) delete all[key]; });
   const ident = body?.id ?? `w${crypto.randomBytes(6).toString('hex')}`, gone = body?.gone === true;
-  if (!/^[nuw][0-9a-f]{12}$/.test(String(ident)) || (body?.id && ident[0] === 'w' && !Object.hasOwn(all, ident))) throw wrong('This object is not there any more.');
-  if (gone && body.id && ident[0] === 'w') return void delete all[ident];
+  if (!/^[nuw][0-9a-f]{12}$/.test(String(ident)) || (body?.id && ident[0] === 'w' && !Object.hasOwn(all, ident) && !Object.hasOwn(from, ident))) throw wrong('This object is not there any more.');
+  if (gone && body.id && ident[0] === 'w' && !Object.hasOwn(from, ident)) return void delete all[ident];
   const value = thing(gone ? { ...body, label: body.label || 'nothing' } : body);
   if (!value) throw wrong('An object needs a name, a place and a size.');
   if (!Object.hasOwn(all, ident) && Object.keys(all).length >= THINGS) throw wrong(`At most ${THINGS} changes on one map.`);
   all[ident] = gone ? { ...value, gone } : value;
 });
+
+/** Leaves a run out of the whole map of its place, or puts it back. The robot does it, see leftOut(). */
+const leave = (id, body) => edit(id, (edits) => { if (body?.out === true) edits.out = true; else delete edits.out; });
+const leftOut = async () => (await list()).filter((one) => one.out && !one.maps).map((one) => one.id);
 
 /** what: 'map' (a PNG), 'scan' (see cloud() in frontend/src/space.js) or 'full' (see surface() there) */
 async function file(id, what) {
@@ -187,4 +220,4 @@ async function file(id, what) {
   return (await pool.query(`SELECT "${what}" AS file FROM testing_environments WHERE id = $1`, [id])).rows[0]?.file ?? null;
 }
 
-module.exports = { known, clean, run, missing, save, saveFull, list, file, rename, change, kept };
+module.exports = { known, clean, run, missing, save, saveFull, list, file, rename, change, leave, leftOut, kept };

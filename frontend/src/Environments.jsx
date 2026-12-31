@@ -198,16 +198,17 @@ function Chats({ one }) {
 
 const Live = () => <span className="font-semibold text-emerald-700 dark:text-emerald-300">live now</span>;
 
-/** The maps by place: [{runs: the newest first, fullest: the one that shows most, usage: of all chats there}]. */
+/** The maps by place: [{runs: the newest first, whole: the one map that they are layered onto, or undefined, fullest: the one that shows most, usage: of all chats there}]. */
 function gathered(list) {
   const places = new Map();
   for (const one of list || []) places.set(one.place, [...(places.get(one.place) || []), one]);
-  return [...places.values()].map((runs) => {
+  return [...places.values()].map((maps) => {
+    const runs = maps.filter((e) => !e.maps), whole = maps.filter((e) => e.maps).sort((a, b) => b.area - a.area)[0];
     const usages = runs.map((e) => e.usage).filter(Boolean), models = {};
     for (const [model, part] of usages.flatMap((u) => Object.entries(u.models))) {
       models[model] = Object.fromEntries(Object.entries(part).map(([key, v]) => [key, v + (models[model]?.[key] || 0)]));
     }
-    return { runs, fullest: runs.reduce((a, b) => (b.area > a.area ? b : a)),
+    return { runs, whole, fullest: whole || runs.reduce((a, b) => (b.area > a.area ? b : a)),
       usage: { chats: usages.reduce((n, u) => n + u.chats, 0), models, runs: usages.flatMap((u) => u.runs || []).sort((a, b) => a.began - b.began) } };
   });
 }
@@ -450,19 +451,53 @@ function Clean({ one, known, unknown, forget, onChange }) {
   );
 }
 
-/** The maps that Towbot has made, one for each time its mapping began. The robot sends them by itself. */
+/** The single runs of a place. They are history: what they saw is in the map of the place, unless one is left out because it went wrong. */
+function Runs({ place, one, live, choose, onChange }) {
+  const [open, setOpen] = useState(false), [busy, setBusy] = useState(false), [problem, setProblem] = useState('');
+  const { whole, runs } = place, single = whole && !one.maps, inside = runs.filter((e) => !e.out);
+  const leave = async (out) => {
+    setBusy(true); setProblem('');
+    try { onChange(await send(one, 'leave', { out })); } catch (error) { setProblem(error.message); }
+    setBusy(false);
+  };
+  const pill = (chosen) => `rounded-full border px-3 py-1 ${FOCUS} ${chosen ? 'border-blue-600 text-blue-700 dark:text-blue-300 font-semibold' : `${LINE} hover:bg-slate-100 dark:hover:bg-slate-800`}`;
+  const note = (e) => (e.out ? 'left out' : !(e.id in whole.maps) ? 'not on the map yet' : '');
+  return (
+    <div className={`px-4 sm:px-5 py-3 border-b ${LINE} text-sm`}>
+      <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Maps of this place">
+        {whole ? <button type="button" aria-pressed={one === whole} onClick={() => { choose(whole.id); setOpen(false); }} className={pill(one === whole)}>All runs together</button> : <span className={`mr-1 ${SOFT}`}>{runs.length} maps of this place:</span>}
+        {whole && !open && !single && <button type="button" onClick={() => setOpen(true)} className={`px-2 py-1 font-semibold text-blue-600 dark:text-blue-400 hover:underline ${FOCUS}`}>Show {runs.length === 1 ? 'the single run' : `the ${runs.length} single runs`}</button>}
+        {(!whole || open || single) && runs.map((e) => (
+          <button key={e.id} type="button" aria-pressed={e === one} onClick={() => choose(e.id)} className={pill(e === one)}>
+            {day(e.began)}, {time(e.began)}{live(e) && <>, <Live /></>}{e === place.fullest && ', most complete'}{e.full && ', full 3D scan'}{whole && note(e) && <span className={SOFT}>, {note(e)}</span>}
+          </button>
+        ))}
+      </div>
+      {single && (
+        <div className="mt-3 flex flex-wrap items-center gap-3">
+          <p className={`text-xs ${SOFT} flex-1 min-w-48`}>{one.out ? 'This run is left out of the map of this place.' : one.id in whole.maps ? 'What Towbot saw in this run is in the map of this place. If this run looks wrong, leave it out.' : 'This run is not in the map of this place: it is waiting for Towbot, or its walls didn’t fit clearly.'} Towbot redoes the map a few minutes after a change, or when it is on again.</p>
+          {(one.out || one.id in whole.maps) && <button type="button" disabled={busy || (!one.out && inside.length + whole.more < 2)} onClick={() => leave(!one.out)} className={OTHER}>{one.out ? 'Put it back' : 'Leave this run out'}</button>}
+          {problem && <p role="alert" className="w-full text-red-600 dark:text-red-400">{problem}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The maps that Towbot has made: one for each place, and behind it one for each time its mapping began. The robot sends them by itself. */
 export default function Environments({ list, mapping, rooms, forget, roomsProblem, problem, onChange }) {
   const [id, setId] = useState(null), [view, setView] = useState('clean'), [later, setLater] = useState([]), [naming, setNaming] = useState(null);
   const places = useMemo(() => gathered(list), [list]);
-  const place = places.find((p) => p.runs.some((e) => e.id === id)) || places.find((p) => p.runs.some((e) => e.id === mapping)) || places[0];
-  const one = place?.runs.find((e) => e.id === id) || place?.fullest, live = (e) => e.id === mapping, now = (view === 'scan' && !one?.points) || (view === 'full' && !one?.full) ? 'walls' : view;
-  const scanned = place?.runs.filter((e) => e.full).sort((a, b) => b.full.at - a.full.at)[0], coming = place?.runs.some((e) => e.coming);
+  const place = places.find((p) => p.whole?.id === id || p.runs.some((e) => e.id === id)) || places.find((p) => p.runs.some((e) => e.id === mapping)) || places[0];
+  const one = place?.runs.find((e) => e.id === id) || place?.fullest, live = (e) => e.id === mapping || Boolean(e.maps && mapping in e.maps), now = (view === 'scan' && !one?.points) || (view === 'full' && !one?.full) ? 'walls' : view;
+  const scanned = place?.whole?.full ? place.whole : place?.runs.filter((e) => e.full).sort((a, b) => b.full.at - a.full.at)[0], coming = [place?.whole, ...(place?.runs || [])].some((e) => e?.coming);
   const without = { scan: one && !one.points && 'No 3D scan was made with this map', full: !scanned && (coming ? 'The full 3D scan is on its way from Towbot' : 'Ask Towbot in the chat: “Do a full 3D scan”') };
+  const layered = one?.maps ? Object.keys(one.maps).length + one.more : 0;
   const asks = one && (naming === one.place || (!one.name && !later.includes(one.place)));
   return (
     <div className="h-full overflow-auto">
       <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
-        <p className={`text-sm ${SOFT}`}>One environment for each place. When Towbot is switched on somewhere it knows, the new map joins that place once it has seen enough of the same walls.</p>
+        <p className={`text-sm ${SOFT}`}>One map for each place. When Towbot is switched on somewhere it knows, what it sees is added to that map, once it has seen enough of the same walls.</p>
         {problem && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{problem}</p>}
         {!list && !problem && <p className={`text-sm ${SOFT}`}>Loading…</p>}
         {list && !one && <p className={`${CARD} p-8 text-center text-sm ${SOFT}`}>No saved maps yet. Towbot sends its map here a few minutes after it has started to drive.</p>}
@@ -475,7 +510,7 @@ export default function Environments({ list, mapping, rooms, forget, roomsProble
                     className={`block w-40 rounded-xl overflow-hidden border text-left bg-white dark:bg-slate-900 shadow-sm ${FOCUS} ${p === place ? 'border-blue-600 ring-2 ring-blue-600' : `${LINE} hover:border-slate-400 dark:hover:border-slate-600`}`}>
                     <Flat one={p.fullest} small />
                     <span className="block px-3 pt-2 text-sm font-semibold truncate">{called(p.fullest)}</span>
-                    <span className={`block px-3 pb-2 text-xs ${SOFT}`}>{p.runs.some(live) ? <Live /> : `${day(p.runs[0].began)}, ${time(p.runs[0].began)}`}{p.runs.length > 1 && `, ${p.runs.length} maps`}</span>
+                    <span className={`block px-3 pb-2 text-xs ${SOFT}`}>{p.runs.some(live) ? <Live /> : `${day((p.runs[0] || p.whole).began)}, ${time((p.runs[0] || p.whole).began)}`}{p.runs.length > 1 && `, ${p.runs.length} runs`}</span>
                   </button>
                 </li>
               ))}
@@ -485,7 +520,7 @@ export default function Environments({ list, mapping, rooms, forget, roomsProble
                 <div className="mr-auto">
                   <h2 id="environment-name" className="text-lg font-semibold inline break-words">{called(one)}</h2>
                   {!asks && <button type="button" onClick={() => setNaming(one.place)} className={`ml-2 text-sm font-semibold text-blue-600 dark:text-blue-400 hover:underline ${FOCUS}`}>{one.name ? 'Rename' : 'Name it'}</button>}
-                  <p className={`text-sm ${SOFT}`}>{day(one.began)}, {span(one)}, {Math.round(one.area)} m² of floor seen{live(one) && <>, <Live /></>}</p>
+                  <p className={`text-sm ${SOFT}`}>{one.maps ? `From ${layered} ${layered === 1 ? 'run' : 'runs'}, last updated ${day(one.saved)}, ${time(one.saved)}` : `One run: ${day(one.began)}, ${span(one)}`}, {Math.round(one.area)} m² of floor seen{live(one) && <>, <Live /></>}</p>
                 </div>
                 <div className="inline-flex flex-wrap rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1" role="group" aria-label="How to show it">
                   {VIEWS.map(([key, name]) => (
@@ -495,16 +530,7 @@ export default function Environments({ list, mapping, rooms, forget, roomsProble
                 </div>
               </div>
               {!scanned && <p className={`px-4 sm:px-5 py-2 border-b ${LINE} text-xs ${SOFT}`}>{without.full}{coming ? '.' : ' to get a detailed model of this place.'}</p>}
-              {place.runs.length > 1 && (
-                <div className={`px-4 sm:px-5 py-3 border-b ${LINE} flex flex-wrap items-center gap-2 text-sm`} role="group" aria-label="Maps of this place">
-                  <span className={`mr-1 ${SOFT}`}>{place.runs.length} maps of this place:</span>
-                  {place.runs.map((e) => (
-                    <button key={e.id} type="button" aria-pressed={e === one} onClick={() => setId(e.id)} className={`rounded-full border px-3 py-1 ${FOCUS} ${e === one ? 'border-blue-600 text-blue-700 dark:text-blue-300 font-semibold' : `${LINE} hover:bg-slate-100 dark:hover:bg-slate-800`}`}>
-                      {day(e.began)}, {time(e.began)}{live(e) && <>, <Live /></>}{e === place.fullest && ', most complete'}{e.full && ', full 3D scan'}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {place.runs.length > (place.whole ? 0 : 1) && <Runs key={one.place} place={place} one={one} live={live} choose={setId} onChange={onChange} />}
               {asks && <Name key={one.place} one={one} names={[...new Set(list.map((e) => e.name).filter(Boolean))]} onChange={onChange} onDone={() => { setNaming(null); setLater((ids) => [...ids, one.place]); }} />}
               {now === 'clean' ? <Clean one={one} known={rooms} unknown={roomsProblem && `The rooms could not be loaded. ${roomsProblem}`} forget={forget} onChange={onChange} /> : now === 'flat' ? <Flat one={one} /> : <Solid one={one} view={now} />}
               <Chats one={place} />

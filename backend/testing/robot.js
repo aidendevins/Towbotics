@@ -27,6 +27,8 @@ function supervise(page, on) {
   for (const [id, at] of watching) if (at <= Date.now() - WATCHING) watching.delete(id);
   if (on) watching.set(page, Date.now()); else watching.delete(page);
 }
+/** Tells the robot which runs people don't want in the whole map of a place. */
+const sayLeftOut = () => environments.leftOut().then((ids) => tell({ left_out: ids })).catch((error) => console.error('[testing] environments:', error.message));
 let mapping = null;            // the id of the map that the robot is making
 let version = null;            // {commit, at} of the robot's software, the last that was heard
 
@@ -113,6 +115,7 @@ function hear(data, binary) {
     version = /^[0-9a-f]{7,40}$/.test(String(commit)) && Number.isSafeInteger(at) ? { commit: String(commit).slice(0, 7), at } : null;
   } else if (message.environments) {
     mapping = environments.known(message.now) ? message.now : null;
+    sayLeftOut();
     environments.missing(message.environments).then((want) => want.length && tell({ want_environments: want })).catch((error) => console.error('[testing] environments:', error.message));
   } else if (message.environment) {
     remember(`environment ${message.environment.id}`, async () => {
@@ -222,4 +225,4 @@ function attach(server, origins) {
   beat.unref();
 }
 
-module.exports = { attach, pass, halt, online, sameWifi, since: () => robot?.since ?? null, supervise, supervised, mapping: () => mapping, version: () => version, driving: () => Boolean(driver) };
+module.exports = { attach, sayLeftOut, pass, halt, online, sameWifi, since: () => robot?.since ?? null, supervise, supervised, mapping: () => mapping, version: () => version, driving: () => Boolean(driver) };

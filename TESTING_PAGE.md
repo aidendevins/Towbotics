@@ -48,15 +48,16 @@ forget it: `POST /api/testing/lessons/<id>/forget` goes to the robot like a requ
 while Towbot is online and control is unlocked (on its Wi-Fi, or with the control password under Live). The robot sends no answer that is still in
 the person's own words, only what Towbot made of it. An older robot sends no lessons, so there is nothing to forget then.
 
-The Environments tab shows the SLAM map of each time that Towbot's mapping began: made clean with the objects in it, raw, in 3D, and with the 3D scan if there was one.
+The Environments tab shows one map for each place: made clean with the objects in it, raw, in 3D, and with the quick and the full 3D scan if there was one.
 In the clean view, a click on a room opens what people taught Towbot there and the notes that it made. The robot sends the names and notes of its rooms, and for each map some
 spots that are in each room (`services/room_maps.py`). `divide()` in `frontend/src/space.js` gives every piece of floor to the nearest of them, so in an
 open floor plan the border between two rooms is only about right. No pictures of the camera are ever sent.
-Maps of the same place are shown as one environment. The robot recognises it by the walls (`services/same_place.py`). Giving two maps the same name
-does the same by hand. Every map stays, and the most complete one is shown first.
+Towbot makes a new SLAM map each time it is switched on. It recognises a place by the walls (`services/same_place.py`) and layers all runs there onto one map
+(`services/whole_map.py`): what a later run saw counts, elsewhere the earlier ones do. The single runs stay behind "Show the single runs". One that went wrong can
+be left out there; the robot then makes the map again without it. Giving two places the same name shows them as one, but doesn't layer their maps.
 Names of environments and objects that people enter there stay on the website; the robot doesn't get them.
 The cost of an environment is the tokens of the chats in that time, times the list prices in `frontend/src/prices.js`. Change them there.
-The robot keeps them (`services/environments.py`, the last 40) and sends new and changed ones every 5 minutes. Here the last 60 stay in the
+The robot keeps them (`services/environments.py`, the last 40; what older ones saw stays in the map of the place) and sends new and changed ones every 5 minutes. Here the last 60 stay in the
 table `testing_environments`, also when the robot no longer has them. They are floor plans of the home, so the note on privacy below counts
 for them too. `frontend/src/space.js` is a copy from the towbot repository.
 

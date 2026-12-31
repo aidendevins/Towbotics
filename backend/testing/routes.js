@@ -64,11 +64,13 @@ api.get('/memory/:sha', async (req, res, next) => {
   } catch (error) { next(error); }
 });
 api.get('/environments', async (req, res, next) => { try { res.json({ environments: await environments.list() }); } catch (error) { next(error); } });
-// Names on a saved map. The robot doesn't get them, so they need no permission to control it.
-for (const [what, act] of [['name', (id, body) => environments.rename(id, body?.name)], ['things', environments.change]]) {
+// Names on a saved map, and runs that are left out of the map of a place. Nothing drives by them, so they need no permission to control the robot.
+for (const [what, act] of [['name', (id, body) => environments.rename(id, body?.name)], ['things', environments.change], ['leave', environments.leave]]) {
   api.post(`/environments/:id/${what}`, async (req, res, next) => {
     try {
-      const done = await act(req.params.id, req.body), all = done && await environments.list();
+      const done = await act(req.params.id, req.body);
+      if (what === 'leave') robot.sayLeftOut();
+      const all = done && await environments.list();
       if (done) res.json({ environment: all.find((one) => one.id === req.params.id), environments: all }); else res.status(404).json({ error: 'No such map' });
     } catch (error) { if (error.status === 400) res.status(400).json({ error: error.message }); else next(error); }
   });

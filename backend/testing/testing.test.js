@@ -399,6 +399,39 @@ test('a full 3D scan comes by itself, is offered once it is here, and is asked f
   assert.equal((await here.save({ ...about, full: { n: 'x' } }, png, null)), null);
   here.kept.delete(id);
 });
+test('the map of a whole place stays when runs go, shows what people named on them, and runs can be left out of it', async () => {
+  const here = require('./environments'), png = Buffer.from('89504e470d0a1a0a00', 'hex').toString('base64');
+  const [first, second, other] = ['20270201T000000Z-aaaaaaaa', '20270202T000000Z-bbbbbbbb', '20270203T000000Z-cccccccc'], whole = '20270201T000000Z-ffffaaaa';
+  const about = (id, more) => ({ id, n: '5'.repeat(16), began: 5, saved: 9, cell: 0.05, size: [49, 51], origin: [-5, -10], area: 1, ...more });
+  const maps = { [first]: [0, 0, 0], [second]: [2, 3, Math.PI / 2], '../x': [0, 0, 0], [other]: [1, 'x', 0] };
+  await here.save(about(first), png, null); await here.save(about(second, { place: first }), png, null);
+  const { things } = { things: { label: 'Desk', at: [1, 0, 0], size: [1, 1] } };
+  await here.change(second, things);
+  await here.save(about(whole, { place: first, maps, more: 2 }), png, null);
+  const get = async (id) => (await here.list()).find((e) => e.id === id);
+  let one = await get(whole);
+  assert.deepEqual([Object.keys(one.maps), one.more, one.place, (await get(second)).place], [[first, second], 2, first, first]);
+  const [[key, desk]] = Object.entries(one.edits);
+  assert.deepEqual([desk.label, ...desk.at.map((v) => Math.round(v * 100))], ['Desk', 200, 400, 157]);
+  await here.change(whole, { id: key, label: 'Big desk', at: [5, 5, 0], size: [2, 1] });
+  assert.deepEqual([(await get(whole)).edits[key].label, (await get(second)).edits[key].label], ['Big desk', 'Desk']);
+  await here.change(whole, { id: key, gone: true, at: [5, 5, 0], size: [2, 1] });
+  assert.equal((await get(whole)).edits[key].gone, true);
+  await here.change(whole, { restore: true });
+  assert.equal((await get(whole)).edits[key].label, 'Desk');
+  await here.rename(whole, 'Home');
+  assert.deepEqual([(await get(first)).name, (await get(whole)).name], ['Home', 'Home']);
+  await here.leave(second, { out: true });
+  assert.deepEqual([(await get(second)).out, (await get(second)).name, await here.leftOut()], [true, 'Home', [second]]);
+  await here.leave(second, { out: false });
+  assert.deepEqual([(await get(second)).out, await here.leftOut()], [undefined, []]);
+  for (let i = 0; i < 61; i += 1) await here.save(about(`202703${String(1 + (i % 28)).padStart(2, '0')}T0000${String(i).padStart(2, '0')}Z-dddddddd`), png, null);
+  assert.deepEqual([Boolean(await get(first)), Boolean(await get(whole))], [false, true]);  // too many runs, but not their map
+  for (const id of [...here.kept.keys()].filter((e) => e.endsWith('dddddddd'))) here.kept.delete(id);
+  await here.save(about(second, { place: other.replace('0203', '0101') }), png, null);  // the robot found that it is part of another place
+  assert.equal(await get(whole), undefined);
+  for (const id of [...here.kept.keys()].filter((e) => e >= '202702')) here.kept.delete(id);
+});
 test('text is cut between whole characters', () => {
   const [item] = require('./memory').clean([{ name: 'a', about: `\0${'x'.repeat(299)}😀y`, warning: 'a\ud83d' }]);
   assert.deepEqual([item.about, item.warning], [`${'x'.repeat(299)}😀`, 'a']);
