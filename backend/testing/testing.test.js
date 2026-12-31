@@ -274,6 +274,17 @@ test('what people taught Towbot is kept with its id, and only that', async () =>
   await teach([{ ...DEN[0], notes: Array.from({ length: 80 }, (_, i) => ({ text: `note ${i}`, ...(i > 59 && { lesson: String(i).padStart(12, '0') }) })) }], 'nonsense');
   assert.deepEqual((await taught()).map((some) => some.filter(Boolean).length), [20, 0]);  // 60 notes and 20 lessons, the most that a room has
 });
+test('what went wrong is shown with its cause and what changed, and can be forgotten', async () => {
+  const note = { lesson: STUCK, activity: 'house-loop', room: 'Kitchen', cause: 'The post is too low', change: 'Keep left', times: 2, solved: false };
+  assert.deepEqual((await call('/api/testing/memory')).value.failures, []);  // an older robot doesn't send it
+  robot.send(JSON.stringify({ failures: [{ ...note, what: 'the words of a person' }, { ...note, lesson: 'x' }, { ...note, change: '' }, null, { ...note, lesson: WAIT, solved: 'yes', room: null }] }));
+  const seen = async () => (await call('/api/testing/memory')).value.failures;
+  await until(() => robot.bufferedAmount === 0);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(await seen(), [note, { ...note, lesson: WAIT, room: '' }]);
+  assert.equal((await call(`/api/testing/lessons/${STUCK}/forget`, { ip: HOME, body: {} })).status, 200);
+  assert.deepEqual((await seen()).map((one) => one.lesson), [WAIT]);
+});
 test('forgetting a lesson needs the permission to control, and it is gone at once', async () => {
   await teach(DEN, ALL);
   const forget = (id, options) => call(`/api/testing/lessons/${id}/forget`, { body: {}, ...options });

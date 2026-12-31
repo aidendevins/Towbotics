@@ -106,6 +106,8 @@ function hear(data, binary) {
     remember('rooms', () => memory.saveRooms(message.rooms));
   } else if (message.everywhere) {
     remember('everywhere', () => memory.saveEverywhere(message.everywhere));
+  } else if (message.failures) {
+    remember('failures', () => memory.saveFailures(message.failures));
   } else if (message.version) {
     const { commit, at } = message.version;
     version = /^[0-9a-f]{7,40}$/.test(String(commit)) && Number.isSafeInteger(at) ? { commit: String(commit).slice(0, 7), at } : null;

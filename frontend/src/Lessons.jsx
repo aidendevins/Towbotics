@@ -9,7 +9,7 @@ const LINK = `font-semibold hover:underline disabled:opacity-40 ${FOCUS}`;
 export function without(memory, gone) {
   if (!memory || !gone.length) return memory;
   const left = (all) => (all || []).filter((one) => !gone.includes(one.lesson));
-  return { ...memory, everywhere: left(memory.everywhere), rooms: memory.rooms?.map((room) => ({ ...room, notes: left(room.notes) })) };
+  return { ...memory, everywhere: left(memory.everywhere), failures: left(memory.failures), rooms: memory.rooms?.map((room) => ({ ...room, notes: left(room.notes) })) };
 }
 
 /** Why it didn't work, in words for people. */
@@ -29,6 +29,7 @@ function Lesson({ one, forget }) {
     <li className="text-sm">
       <p className="text-slate-700 dark:text-slate-300 break-words">{one.text.charAt(0).toUpperCase() + one.text.slice(1)}</p>
       <p className={`mt-0.5 text-xs flex flex-wrap gap-x-3 gap-y-1 ${SOFT}`}>
+        {one.note && <span>{one.note}</span>}
         {one.kind === 'tight_spot' && <span>For one spot in this room</span>}
         {forget && !asking && <button type="button" ref={focus} onClick={() => turn(true)} className={LINK}>Forget this</button>}
         {forget && asking && (
