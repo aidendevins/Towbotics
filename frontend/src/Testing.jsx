@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { API_URL, Login, auth, pageToken, sendPassword, signOut, signedIn } from './Login';
 import Environments, { forgetEnvironments } from './Environments';
+import Lessons, { without } from './Lessons';
 import './index.css';
 
 const SERVER = API_URL.replace(/\/api\/?$/, '');
@@ -54,6 +55,8 @@ export default function Testing() {
   const [open, setOpen] = useState(null);
   const [memory, setMemory] = useState(null);
   const [memoryProblem, setMemoryProblem] = useState('');
+  const [gone, setGone] = useState([]);  // the lessons that were forgotten here
+  const known = useMemo(() => without(memory, gone), [memory, gone]);
   const [maps, setMaps] = useState(null);
   const [mapsProblem, setMapsProblem] = useState('');
 
@@ -107,6 +110,8 @@ export default function Testing() {
   const unlocked = () => { look(); openFrame(); };
   const small = tab === 'live';  // the robot's page has a list of its own at the left
   const online = Boolean(state?.online) && !problem;
+  // The same permission as on the robot's own pages, which the server checks. It waits longer for the robot than this page usually does.
+  const forget = online && state.control ? async (id) => { await ask(`/lessons/${id}/forget`, 'POST', 30000); setGone((ids) => [...ids, id]); } : null;
   const waiting = problem ? 'Website server not answering' : state ? 'No system detected' : 'Looking for Towbot…';
   return (
     <div className="h-[100dvh] flex flex-col lg:flex-row bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 antialiased">
@@ -148,10 +153,10 @@ export default function Testing() {
           <div className={`h-full ${tab === 'live' ? '' : 'hidden'}`}>
             {!online ? <EmptyLive title={waiting} go={choose} /> : frame && <iframe key={frame} title="Towbot" src={frame} className="block w-full h-full border-0" />}
           </div>
-          {tab === 'environments' && <Environments list={maps} rooms={memory?.rooms} roomsProblem={memoryProblem} problem={mapsProblem} onChange={(one) => setMaps((all) => all?.map((e) => (e.id === one.id ? one : e)))} />}
+          {tab === 'environments' && <Environments list={maps} rooms={known?.rooms} forget={forget} roomsProblem={memoryProblem} problem={mapsProblem} onChange={(one) => setMaps((all) => all?.map((e) => (e.id === one.id ? one : e)))} />}
           {tab === 'manual' && <Manual online={online} waiting={waiting} allowed={Boolean(state?.control)} frame={frame} />}
           {tab === 'logs' && <Logs logs={logs} problem={logsProblem} open={open} show={show} close={() => setOpen(null)} />}
-          {tab === 'memory' && <Memory memory={memory} problem={memoryProblem} />}
+          {tab === 'memory' && <Memory memory={known} problem={memoryProblem} forget={forget} />}
         </main>
       </div>
     </div>
@@ -620,8 +625,9 @@ function Known({ item, moving, tick }) {
 
 const Nothing = ({ children }) => <p className={`rounded-xl border border-dashed border-slate-300 dark:border-slate-700 p-6 text-center text-sm ${SOFT}`}>{children}</p>;
 
-/** What Towbot can do again, sorted by layer. */
-function Skills({ memory }) {
+/** What Towbot can do again, sorted by layer, and what holds everywhere. */
+function Skills({ memory, forget }) {
+  const everywhere = memory.everywhere || [];  // an older server doesn't send it
   const [moving, setMoving] = useState(() => !matchMedia('(prefers-reduced-motion: reduce)').matches);
   return (
     <div className="space-y-8">
@@ -648,19 +654,26 @@ function Skills({ memory }) {
           </section>
         );
       })}
+      {everywhere.length > 0 && (
+        <section aria-labelledby="memory-everywhere" className="max-w-3xl">
+          <h2 id="memory-everywhere" className="font-semibold">What holds everywhere <span className={`font-normal ${SOFT}`}>{everywhere.length}</span></h2>
+          <p className={`mt-1 text-sm ${SOFT}`}>What people have taught Towbot that is true in every room, so that it doesn’t have to ask again.</p>
+          <Lessons lessons={everywhere} forget={forget} />
+        </section>
+      )}
     </div>
   );
 }
 
 /** What Towbot remembers. The robot sends it by itself. */
-function Memory({ memory, problem }) {
+function Memory({ memory, problem, forget }) {
   return (
     <div className="h-full overflow-auto">
       <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
         {memory?.updated && <p className={`text-sm ${SOFT}`}>Updated {new Date(memory.updated).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</p>}
         {problem && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{problem}</p>}
         {!memory && !problem && <p className={`text-sm ${SOFT}`}>Loading…</p>}
-        {memory && <Skills memory={memory} />}
+        {memory && <Skills memory={memory} forget={forget} />}
       </div>
     </div>
   );

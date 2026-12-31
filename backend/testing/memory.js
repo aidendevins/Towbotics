@@ -1,15 +1,15 @@
-// What Towbot knows how to do, with a drawing of each, and the rooms that it knows. The robot decides what is in the lists
+// What Towbot knows how to do, with a drawing of each, the rooms that it knows, and what people taught it for every room. The robot decides what is in the lists
 // (services/memory.py and room_maps.py in the towbot repository) and always sends a whole list, so what it no longer knows goes away
 // here too. In the database, or in memory.
 const crypto = require('crypto');
 const { pool } = require('../db');
 
-const SHA = /^[0-9a-f]{64}$/, NAME = /^[a-z0-9][a-z0-9-]{0,60}$/, ROOM = /^[a-z0-9][a-z0-9_-]{0,79}$/;
+const SHA = /^[0-9a-f]{64}$/, NAME = /^[a-z0-9][a-z0-9-]{0,60}$/, ROOM = /^[a-z0-9][a-z0-9_-]{0,79}$/, LESSON = /^[0-9a-f]{12}$/;
 const LAYERS = ['task', 'skill', 'primitive'], STATUSES = ['proven', 'one_room', 'no_known_room', 'used'], DRAWN = ['run', 'library', 'soon'];
 const NOTES = ['landmark', 'floor', 'tight_spot', 'user'];
 const MOST = 500, LONGEST = 1 << 20;  // entries, and bytes of a drawing
-const ROWS = { items: 1, rooms: 2 };
-const lists = {};         // {items, updated} and {rooms, updated}, when there is no database
+const ROWS = { items: 1, rooms: 2, everywhere: 3 };  // of testing_memory. Older versions of this website leave a row alone that they don't know
+const lists = {};         // {items: {value, updated}, rooms: …}, when there is no database
 const films = new Map();  // sha256 -> GIF, the same
 const stored = () => Boolean(process.env.DATABASE_URL);
 let ready = null;
@@ -40,15 +40,19 @@ function clean(items) {
   });
 }
 
-/** The same for rooms: names and notes. Where they are is with each map (environments.js). */
+/** The same for rooms: names and notes. A note with a `lesson`, its id, is what people taught Towbot there. Where the rooms are is with each map (environments.js). */
 function cleanRooms(rooms) {
   return some(rooms, 60).filter((room) => text(room?.name, 80)).map((room) => ({
     id: fits(ROOM, room.id) ? room.id : null, name: text(room.name, 80), aliases: some(room.aliases, 10).map((name) => text(name, 80)).filter(Boolean), seen: number(room.seen),
-    notes: some(room.notes, 60).filter((note) => text(note?.text, 300)).map((note) => ({
+    notes: some(room.notes, 100).filter((note) => text(note?.text, 300)).map((note) => ({
       kind: among(NOTES, note.kind, 'landmark'), label: text(note.label, 40), text: text(note.text, 300), sure: note.sure === true,
+      ...(fits(LESSON, note.lesson) ? { lesson: note.lesson } : {}),
     })),
   }));
 }
+
+/** And for what people taught it that holds in every room. */
+const cleanEverywhere = (lessons) => some(lessons, 60).filter((one) => fits(LESSON, one?.lesson) && text(one.text, 300)).map((one) => ({ lesson: one.lesson, text: text(one.text, 300) }));
 
 let queue = Promise.resolve();
 /** One after the other, so that an older list never comes after a newer one. */
@@ -79,8 +83,16 @@ const save = (value) => inOrder(async () => {
 });
 
 const saveRooms = (value) => inOrder(() => put('rooms', cleanRooms(value)));
+const saveEverywhere = (value) => inOrder(() => put('everywhere', cleanEverywhere(value)));
 
-/** {items, rooms, updated}: when the robot last sent one of the two. */
+/** The robot has just forgotten this lesson. The lists that it sends next say so too, but that may take minutes. */
+const forget = (lesson) => inOrder(async () => {
+  const { rooms, everywhere } = await read(), isIt = (one) => one.lesson === lesson;
+  if (everywhere.some(isIt)) await put('everywhere', everywhere.filter((one) => !isIt(one)));
+  if (rooms.some((room) => room.notes.some(isIt))) await put('rooms', rooms.map((room) => ({ ...room, notes: room.notes.filter((note) => !isIt(note)) })));
+});
+
+/** {items, rooms, everywhere, updated}: when the robot last sent one of them. */
 async function read() {
   const found = {};
   if (stored()) {
@@ -91,7 +103,7 @@ async function read() {
     }
   } else Object.assign(found, lists);
   const times = Object.values(found).map((one) => new Date(one.updated));
-  return { items: found.items?.value || [], rooms: found.rooms?.value || [], updated: times.length ? new Date(Math.max(...times)) : null };
+  return { items: found.items?.value || [], rooms: found.rooms?.value || [], everywhere: found.everywhere?.value || [], updated: times.length ? new Date(Math.max(...times)) : null };
 }
 
 /** Keeps a drawing, if it is a GIF, what its name says, and in the list. */
@@ -111,4 +123,4 @@ async function film(sha) {
   return (await pool.query('SELECT gif FROM testing_films WHERE sha = $1', [sha])).rows[0]?.gif ?? null;
 }
 
-module.exports = { ROOM, clean, cleanRooms, save, saveRooms, read, saveFilm, film };
+module.exports = { ROOM, LESSON, clean, cleanRooms, save, saveRooms, saveEverywhere, forget, read, saveFilm, film };

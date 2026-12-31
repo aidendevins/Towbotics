@@ -30,6 +30,12 @@ api.post('/stop', (req, res) => {
   robot.halt();
   robot.pass({ method: 'POST', headers: {}, body: {} }, res, '/api/disarm-all', []);
 });
+// "Forget this" beside a lesson. It takes the way of the robot's own pages, with the same permission.
+api.post('/lessons/:id/forget', (req, res) => {
+  if (!memory.LESSON.test(req.params.id)) return res.status(404).json({ error: 'No such lesson' });
+  if (robot.online() && !robot.sameWifi(req) && !unlocked(req)) return res.status(403).json({ error: LOCKED });
+  robot.pass({ method: 'POST', headers: {}, body: {} }, res, `/api/lessons/${req.params.id}/forget`, []);
+});
 api.get('/logs', async (req, res, next) => { try { res.json({ logs: await logs.list() }); } catch (error) { next(error); } });
 api.get('/logs/:name', async (req, res, next) => {
   try {

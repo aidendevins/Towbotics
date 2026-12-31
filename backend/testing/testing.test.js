@@ -10,7 +10,7 @@ Object.assign(process.env, { PORT: '0', RAILWAY_ENVIRONMENT: 'test', ADMIN_PASSW
 delete process.env.DATABASE_URL;
 const access = require('./access');
 const { server } = require('../server');
-let base, robot, heard, page;
+let base, robot, heard, page, says = 200;  // how the robot answers
 
 const call = async (path, { ip = AWAY, body, token = page, control, method } = {}) => {
   const reply = await fetch(base + path, { method: method || (body ? 'POST' : 'GET'), body: body && JSON.stringify(body), headers: {
@@ -28,7 +28,7 @@ const plug = async (key = KEY) => {
     heard.push(message);
     if (message.path) {
       const id = Buffer.alloc(4); id.writeUInt32BE(message.id);
-      socket.send(JSON.stringify({ id: message.id, status: 200, type: 'application/json' }));
+      socket.send(JSON.stringify({ id: message.id, status: says, type: 'application/json' }));
       socket.send(Buffer.concat([id, Buffer.from(JSON.stringify({ path: message.path, body: message.body }))]));
       socket.send(JSON.stringify({ id: message.id, end: true }));
     }
@@ -196,6 +196,73 @@ test('rooms are kept as names and notes', async () => {
       notes: [{ kind: 'floor', label: 'Rug: wheels slip', text: 'A thick rug', sure: false }, { kind: 'landmark', label: '', text: 'By the door', sure: false }] },
     { id: null, name: 'Hall', aliases: [], seen: null, notes: [] }]);
   assert.deepEqual(items.map((i) => i.name), ['orbit']);  // the other list stays
+});
+const LESSONS = ['a', 'b', 'c'].map((letter) => letter.repeat(12)), [STUCK, WAIT, SLOW] = LESSONS;
+const teach = async (rooms, everywhere) => {
+  robot.send(JSON.stringify({ rooms }));
+  if (everywhere) robot.send(JSON.stringify({ everywhere }));
+  await until(() => robot.bufferedAmount === 0);
+  await new Promise((r) => setTimeout(r, 50));
+};
+const taught = async () => { const { rooms, everywhere } = (await call('/api/testing/memory')).value; return [rooms.flatMap((r) => r.notes.map((n) => n.lesson)), everywhere.map((one) => one.lesson)]; };
+const DEN = [{ id: 'den', name: 'Den', notes: [{ kind: 'tight_spot', text: 'Back out', sure: true, lesson: STUCK }, { kind: 'floor', text: 'A rug', sure: true }] }];
+const ALL = [{ lesson: WAIT, text: 'Wait for the cat' }, { lesson: SLOW, text: 'Turn slowly' }];
+test('what people taught Towbot is kept with its id, and only that', async () => {
+  assert.deepEqual((await call('/api/testing/memory')).value.everywhere, []);  // an older robot doesn't send it
+  const odd = [true, 'x', STUCK.toUpperCase(), `${STUCK}0`, '../rooms', { toString: () => STUCK }, null];
+  await teach([{ ...DEN[0], notes: [...DEN[0].notes, ...odd.map((lesson, i) => ({ kind: 'user', text: `odd ${i}`, sure: true, lesson }))] }],
+    [{ ...ALL[0], text: `\0${'x'.repeat(400)}`, said: 'the words of a person', time: 5 }, ...odd.map((lesson) => ({ lesson, text: 'odd' })), { lesson: SLOW, text: '' }, { lesson: SLOW, text: 7 }, null, 5, ALL[1], ...Array(200).fill(ALL[1])]);
+  robot.terminate();
+  const { rooms, everywhere } = (await call('/api/testing/memory')).value;
+  assert.deepEqual(rooms[0].notes.slice(0, 2), DEN[0].notes.map((note) => ({ kind: note.kind, label: '', text: note.text, sure: true, ...(note.lesson && { lesson: note.lesson }) })));
+  assert.deepEqual(rooms[0].notes.slice(2).map((note) => [note.text, 'lesson' in note]), odd.map((_, i) => [`odd ${i}`, false]));
+  assert.deepEqual(everywhere.slice(0, 2), [{ lesson: WAIT, text: 'x'.repeat(300) }, ALL[1]]);
+  assert.ok(everywhere.length < 100);
+  robot = await plug();
+  await teach([{ ...DEN[0], notes: Array.from({ length: 80 }, (_, i) => ({ text: `note ${i}`, ...(i > 59 && { lesson: String(i).padStart(12, '0') }) })) }], 'nonsense');
+  assert.deepEqual((await taught()).map((some) => some.filter(Boolean).length), [20, 0]);  // 60 notes and 20 lessons, the most that a room has
+});
+test('forgetting a lesson needs the permission to control, and it is gone at once', async () => {
+  await teach(DEN, ALL);
+  const forget = (id, options) => call(`/api/testing/lessons/${id}/forget`, { body: {}, ...options });
+  assert.equal((await forget(STUCK, { token: null })).status, 401);
+  const refused = [await forget(STUCK), await forget(STUCK, { control: 'x.y' }), await call(`${await frame()}api/lessons/${STUCK}/forget`, { body: {} })];
+  for (const { status, value } of refused) assert.ok(status === 403 && /locked/.test(value.error));
+  for (const id of ['x', STUCK.toUpperCase(), `${STUCK}0`, '..%2frooms']) assert.equal((await forget(id, { ip: HOME })).status, 404, id);
+  assert(!heard.some((m) => m.path));  // the robot heard of none of it
+  says = 404;
+  try { assert.equal((await forget(STUCK, { ip: HOME })).status, 404); } finally { says = 200; }
+  assert.deepEqual(await taught(), [[STUCK, undefined], [WAIT, SLOW]]);
+  const { control } = (await call('/api/testing/unlock', { body: { password: process.env.CONTROL_PASSWORD } })).value;
+  assert.deepEqual((await forget(STUCK, { control })).value, { path: `/api/lessons/${STUCK}/forget`, body: {} });
+  assert.deepEqual(await taught(), [[undefined], [WAIT, SLOW]]);
+  assert.equal((await call(`${await frame()}api/lessons/${WAIT}/forget`, { ip: HOME, body: {} })).status, 200);  // on the robot's own page
+  assert.deepEqual(await taught(), [[undefined], [SLOW]]);
+  await teach([{ ...DEN[0], notes: DEN[0].notes.slice(1) }], ALL.slice(1));
+  assert.deepEqual(await taught(), [[undefined], [SLOW]]);
+  robot.terminate();
+  await until(() => robot.readyState === 3);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual([(await forget(SLOW, { control })).status, (await taught())[1]], [503, [SLOW]]);
+});
+test('a database from before the lessons goes on working, and lessons are kept in it', async () => {
+  const { pool } = require('../db'), query = pool.query, rows = new Map(), made = [];
+  rows.set(2, { id: 2, items: [{ id: 'den', name: 'Den', aliases: [], seen: 5, notes: [{ kind: 'floor', label: '', text: 'A rug', sure: true }] }], updated: new Date(5) });
+  pool.query = async (text, values) => {
+    if (/^(CREATE|ALTER|DROP)/.test(text)) made.push(text);
+    if (/^INSERT INTO testing_memory/.test(text)) rows.set(values[0], { id: values[0], items: JSON.parse(values[1]), updated: new Date() });
+    return { rows: /^SELECT id, items/.test(text) ? [...rows.values(), { id: 9, items: ['of a newer version'], updated: new Date(6) }] : [] };
+  };
+  process.env.DATABASE_URL = 'pretend';
+  try {
+    assert.deepEqual(await taught(), [[undefined], []]);
+    await teach(DEN, ALL);
+    assert.deepEqual([rows.get(3).items, await taught()], [ALL, [[STUCK, undefined], [WAIT, SLOW]]]);
+    for (const id of [STUCK, SLOW]) assert.equal((await call(`/api/testing/lessons/${id}/forget`, { ip: HOME, body: {} })).status, 200);
+    await until(() => rows.get(3).items.length === 1);
+    assert.deepEqual(await taught(), [[undefined], [WAIT]]);
+    assert.ok([...rows.keys()].sort().join() === '2,3' && !/ALTER|DROP/.test(made.join()));
+  } finally { pool.query = query; delete process.env.DATABASE_URL; }
 });
 test('the maps of earlier runs stay there while Towbot is off, also when it has forgotten them', async () => {
   const PNG = Buffer.from('89504e470d0a1a0a00', 'hex'), scan = Buffer.concat([Buffer.from([1, 0, 0, 0]), Buffer.alloc(13)]);

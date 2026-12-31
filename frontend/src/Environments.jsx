@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { API_URL, auth } from './Login';
+import Lessons from './Lessons';
 import { cost, money } from './prices';
 import { Space, cloud, divide, eye, floorAt, free, ground, model, pieces, robot, seenAt, standing, thingAt, tidy, unnamed } from './space';
 
@@ -201,12 +202,17 @@ function roomsOf(one, known) {
 }
 
 const upper = (words) => words.charAt(0).toUpperCase() + words.slice(1);
-const count = (notes) => (!notes ? '' : notes.length === 1 ? '1 note' : `${notes.length || 'No'} notes`);
+const many = (n, word) => `${n || 'No'} ${word}${n === 1 ? '' : 's'}`;
+/** Skills are what people taught Towbot there (Lessons.jsx), notes what it noted itself. */
+const count = (notes) => {
+  const taught = notes?.filter((note) => note.lesson).length;
+  return !notes ? '' : [taught && many(taught, 'skill'), (notes.length > taught || !taught) && many(notes.length - taught, 'note')].filter(Boolean).join(', ');
+};
 
-/** Beside the map: the rooms, or what Towbot noted in the one that was chosen. */
-function RoomNotes({ rooms, room, areas, says, unknown, choose, box }) {
+/** Beside the map: the rooms, or what Towbot was taught and noted in the one that was chosen. */
+function RoomNotes({ rooms, room, areas, says, unknown, choose, box, forget }) {
   if (room) {
-    const { notes } = room;
+    const taught = room.notes?.filter((note) => note.lesson), notes = room.notes?.filter((note) => !note.lesson);
     return (
       <div ref={box} className="p-4 sm:p-5">
         <button type="button" onClick={() => choose(null)} className={`text-sm font-semibold text-blue-600 dark:text-blue-400 hover:underline ${FOCUS}`}>All rooms</button>
@@ -214,9 +220,17 @@ function RoomNotes({ rooms, room, areas, says, unknown, choose, box }) {
           <h3 className="mt-3 font-semibold text-lg break-words flex items-baseline gap-2">
             {room.colour && <span aria-hidden="true" className="w-3 h-3 flex-none rounded-sm" style={{ background: inPage(room.colour) }} />}<span className="min-w-0">{upper(room.name)}</span>
           </h3>
-          <p className={`text-sm ${SOFT}`}>{[count(notes), room.seen && `last visit on ${day(room.seen)}`, !says && !areas.has(room.key) && 'not on this map'].filter(Boolean).join(', ')}</p>
+          <p className={`text-sm ${SOFT}`}>{[count(room.notes), room.seen && `last visit on ${day(room.seen)}`, !says && !areas.has(room.key) && 'not on this map'].filter(Boolean).join(', ')}</p>
+          {taught && (
+            <>
+              <h4 className="mt-4 text-sm font-semibold">Skills for this room</h4>
+              <p className={`mt-1 text-sm ${SOFT}`}>What people have taught Towbot here, so that it doesn’t have to ask again.</p>
+              {taught.length ? <Lessons lessons={taught} forget={forget} /> : <p className={`mt-3 text-sm ${SOFT}`}>None yet. When Towbot gets stuck or asks something here, it keeps the answer.</p>}
+              <h4 className={`mt-5 pt-4 border-t ${LINE} text-sm font-semibold`}>What Towbot noted</h4>
+            </>
+          )}
           {notes?.length > 0 && (
-            <ul className="mt-4 space-y-4">
+            <ul className="mt-3 space-y-4">
               {notes.map((note, n) => {
                 const [colour, kind] = MARKS[note.kind] || MARKS.landmark;
                 return (
@@ -232,7 +246,7 @@ function RoomNotes({ rooms, room, areas, says, unknown, choose, box }) {
               })}
             </ul>
           )}
-          {notes?.length === 0 && <p className={`mt-4 text-sm ${SOFT}`}>None yet. Towbot notes what changes how it drives here, such as a tight gap or a rug that its wheels slip on.</p>}
+          {notes?.length === 0 && <p className={`mt-1 text-sm ${SOFT}`}>None yet. Towbot notes what changes how it drives here, such as a tight gap or a rug that its wheels slip on.</p>}
           {!notes && <p className={`mt-4 text-sm ${SOFT}`}>{unknown || 'Loading the notes…'}</p>}
         </div>
       </div>
@@ -254,7 +268,7 @@ function RoomNotes({ rooms, room, areas, says, unknown, choose, box }) {
   return (
     <div ref={box} className="p-4 sm:p-5">
       <h3 className="font-semibold">Rooms</h3>
-      {here.length > 0 && <><p className={`mb-2 text-sm ${SOFT}`}>Click a room to see what Towbot noted there.</p>{list(here)}</>}
+      {here.length > 0 && <><p className={`mb-2 text-sm ${SOFT}`}>Click a room to see what Towbot has learned there.</p>{list(here)}</>}
       {!here.length && <p className={`mt-1 text-sm ${SOFT}`}>{says || 'Towbot recognised none of its rooms on this map.'}</p>}
       {elsewhere.length > 0 && <><h4 className={`mt-4 mb-1 text-sm font-semibold ${SOFT}`}>{says ? 'All rooms' : 'Not on this map'}</h4>{list(elsewhere)}</>}
     </div>
@@ -262,7 +276,7 @@ function RoomNotes({ rooms, room, areas, says, unknown, choose, box }) {
 }
 
 /** The rooms with straight walls, and in them the objects: those that have a name, and grey blocks for whatever else stands there. */
-function Clean({ one, known, unknown, onChange }) {
+function Clean({ one, known, unknown, forget, onChange }) {
   const canvas = useRef(null), names = useRef(null), space = useRef(null), shown = useRef(''), tapped = useRef(null), placed = useRef([]), side = useRef(null);
   const [roomKey, setRoomKey] = useState(null);
   const [works, setWorks] = useState(true), [draft, setDraft] = useState(null), [busy, setBusy] = useState(false), [trouble, setTrouble] = useState('');
@@ -383,14 +397,14 @@ function Clean({ one, known, unknown, onChange }) {
       </div>
      </div>
      <div className={`min-w-0 border-t lg:border-t-0 lg:border-l ${LINE} lg:relative`}>
-      <div className="lg:absolute lg:inset-0 lg:overflow-auto"><RoomNotes rooms={rooms} room={room} areas={areas} says={says} unknown={unknown} choose={choose} box={side} /></div>
+      <div className="lg:absolute lg:inset-0 lg:overflow-auto"><RoomNotes rooms={rooms} room={room} areas={areas} says={says} unknown={unknown} choose={choose} box={side} forget={forget} /></div>
      </div>
     </div>
   );
 }
 
 /** The maps that Towbot has made, one for each time its mapping began. The robot sends them by itself. */
-export default function Environments({ list, rooms, roomsProblem, problem, onChange }) {
+export default function Environments({ list, rooms, forget, roomsProblem, problem, onChange }) {
   const [id, setId] = useState(null), [view, setView] = useState('clean'), [later, setLater] = useState([]), [naming, setNaming] = useState(null);
   const one = list?.find((e) => e.id === id) || list?.[0], now = view === 'scan' && !one?.points ? 'walls' : view;
   const asks = one && (naming === one.id || (!one.name && !later.includes(one.id)));
@@ -430,7 +444,7 @@ export default function Environments({ list, rooms, roomsProblem, problem, onCha
                 </div>
               </div>
               {asks && <Name key={one.id} one={one} names={[...new Set(list.map((e) => e.name).filter(Boolean))]} onChange={onChange} onDone={() => { setNaming(null); setLater((ids) => [...ids, one.id]); }} />}
-              {now === 'clean' ? <Clean one={one} known={rooms} unknown={roomsProblem && `The rooms could not be loaded. ${roomsProblem}`} onChange={onChange} /> : now === 'flat' ? <Flat one={one} /> : <Solid one={one} view={now} />}
+              {now === 'clean' ? <Clean one={one} known={rooms} unknown={roomsProblem && `The rooms could not be loaded. ${roomsProblem}`} forget={forget} onChange={onChange} /> : now === 'flat' ? <Flat one={one} /> : <Solid one={one} view={now} />}
               <Cost one={one} />
             </section>
           </>
