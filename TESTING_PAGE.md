@@ -5,10 +5,14 @@ Live view and chat, manual control, logs, and what Towbot knows how to do. `/adm
 | | On Towbot's Wi-Fi | Elsewhere |
 |---|---|---|
 | See everything, read the logs, press STOP | page password | page password |
-| Chat, arm, drive by hand, make Towbot forget a lesson | page password | page password and control password |
+| Chat and arm | page password | page password and remote password, while somebody supervises; or control password |
+| Drive by hand, make Towbot forget a lesson | page password | page password and control password |
 
 "On Towbot's Wi-Fi" means that the visitor and the robot reach the internet from the same public address.
 Manual control has **no collision guard**.
+
+"Somebody supervises" means that a page on Towbot's Wi-Fi is open in front and its user has pressed "I'm supervising" under Live. The page repeats that
+every 7 seconds. 25 seconds without it, and the chat is locked elsewhere. A task that Towbot has begun goes on then; STOP works from everywhere.
 
 ## Passwords
 
@@ -16,6 +20,7 @@ Nothing has to be set in Railway. These variables of the backend service change 
 
 - `ADMIN_PASSWORD`: replaces the built-in page password, which anybody who can read this code knows.
 - `CONTROL_PASSWORD`: at least 10 characters, and another one than the page password. Without it control works on the Wi-Fi only.
+- `REMOTE_PASSWORD`: replaces the built-in password for the chat from elsewhere, which anybody who can read this code knows.
 - `ROBOT_KEY`: replaces `backend/testing/robot-key.json`, the fingerprint of the key in `~/.config/rax/website.json` on the robot.
 
 Changing one signs everybody out. Without `ROBOT_KEY` a restart of the server does too.
@@ -45,6 +50,8 @@ The Environments tab shows the SLAM map of each time that Towbot's mapping began
 In the clean view, a click on a room opens what people taught Towbot there and the notes that it made. The robot sends the names and notes of its rooms, and for each map some
 spots that are in each room (`services/room_maps.py`). `divide()` in `frontend/src/space.js` gives every piece of floor to the nearest of them, so in an
 open floor plan the border between two rooms is only about right. No pictures of the camera are ever sent.
+Maps of the same place are shown as one environment. The robot recognises it by the walls (`services/same_place.py`). Giving two maps the same name
+does the same by hand. Every map stays, and the most complete one is shown first.
 Names of environments and objects that people enter there stay on the website; the robot doesn't get them.
 The cost of an environment is the tokens of the chats in that time, times the list prices in `frontend/src/prices.js`. Change them there.
 The robot keeps them (`services/environments.py`, the last 40) and sends new and changed ones every 5 minutes. Here the last 60 stay in the

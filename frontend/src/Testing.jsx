@@ -21,10 +21,11 @@ const SOFT = 'text-slate-500 dark:text-slate-400';
 const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600';
 const PRIMARY = `rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold px-3.5 py-2.5 shadow-sm disabled:opacity-40 disabled:hover:bg-blue-600 ${FOCUS}`;
 const PLAIN = `rounded-lg border ${LINE} bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold px-3.5 py-2.5 shadow-sm ${FOCUS}`;
+const PAGE = Array.from(crypto.getRandomValues(new Uint8Array(12)), (v) => v.toString(16).padStart(2, '0')).join('');  // this page, for the server
 const controlToken = () => sessionStorage.getItem(CONTROL) || '';
 
-async function ask(path, method = 'GET', patience = 15000) {
-  const reply = await fetch(`${API_URL}/testing${path}`, { method, signal: AbortSignal.timeout(patience), headers: { ...auth(), 'X-Control': controlToken() } });
+async function ask(path, method = 'GET', patience = 15000, body = undefined) {
+  const reply = await fetch(`${API_URL}/testing${path}`, { method, signal: AbortSignal.timeout(patience), headers: { ...auth(), 'X-Control': controlToken(), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) });
   const value = await reply.json().catch(() => ({}));
   if (!reply.ok) throw Object.assign(new Error(value.error || 'Something went wrong.'), { status: reply.status });
   return value;
@@ -60,6 +61,7 @@ export default function Testing() {
   const known = useMemo(() => without(memory, gone), [memory, gone]);
   const [maps, setMaps] = useState(null);
   const [mapsProblem, setMapsProblem] = useState('');
+  const [watching, setWatching] = useState(false);  // somebody here is beside Towbot, so others may use the chat from elsewhere
 
   const leave = useCallback(() => {
     signOut();
@@ -71,6 +73,7 @@ export default function Testing() {
     setMemory(null);
     forgetFilms();
     setMaps(null);
+    setWatching(false);
     forgetEnvironments();
     setInside(false);
   }, []);
@@ -100,6 +103,20 @@ export default function Testing() {
     const timers = [setInterval(look, 5000), setInterval(readLogs, 30000), setInterval(readMemory, 30000), setInterval(readMaps, 30000)];
     return () => timers.forEach(clearInterval);
   }, [inside, look, openFrame]);
+
+  useEffect(() => {
+    if (!inside || !watching) return undefined;
+    // Only while the page can be seen: somebody who looks at something else isn't watching
+    const say = () => !document.hidden && ask('/supervise', 'POST', 8000, { page: PAGE, on: true }).catch((e) => { if (e.status === 403) setWatching(false); });
+    say().then?.(look);
+    const timer = setInterval(say, 7000);
+    document.addEventListener('visibilitychange', say);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', say);
+      ask('/supervise', 'POST', 8000, { page: PAGE, on: false }).then(look, () => {});
+    };
+  }, [inside, watching, look]);
 
   if (!inside) return <Login title="Towbot console" subtitle="The same password as /admin" onDone={() => setInside(true)} />;
 
@@ -143,18 +160,20 @@ export default function Testing() {
           <h1 className="text-lg font-semibold mr-auto">{TABS.find(([id]) => id === tab)[1]}</h1>
           <span role="status" className="flex flex-wrap gap-2">
             {problem ? <Badge tone="warn">{problem}</Badge> : <Badge tone={state?.online ? 'good' : 'calm'}>{!state ? 'Connecting…' : state.online ? 'Towbot online' : 'Towbot offline'}</Badge>}
-            {state?.online && <Badge tone={state.wifi ? 'good' : state.control ? 'warn' : 'calm'}>{state.wifi ? 'Control: on its Wi-Fi' : state.control ? `Control until ${clock(state.until)}` : 'Watch only'}</Badge>}
+            {state?.online && <Badge tone={state.wifi || (!state.control && state.invited && state.supervised) ? 'good' : state.control ? 'warn' : 'calm'}>{state.wifi ? 'Control: on its Wi-Fi' : state.control ? `Control until ${clock(state.until)}` : state.invited && state.supervised ? 'Chat: supervised' : 'Watch only'}</Badge>}
+            {watching && state?.online && <Badge tone="good">You’re supervising</Badge>}
           </span>
           <button type="button" onClick={leave} className={`lg:hidden text-sm ${SOFT}`}>Log out</button>
         </header>
-        {(tab === 'live' || tab === 'manual') && state?.online && !state.wifi && <Permission state={state} onUnlocked={unlocked} onLock={() => { sessionStorage.removeItem(CONTROL); unlocked(); }} />}
+        {tab === 'live' && state?.online && state.wifi && state.invitable && <Supervise on={watching} set={setWatching} />}
+        {(tab === 'live' || tab === 'manual') && state?.online && !state.wifi && <Permission chat={tab === 'live'} state={state} onUnlocked={unlocked} onLock={() => { sessionStorage.removeItem(CONTROL); unlocked(); }} />}
         <main className="flex-1 min-h-0">
-          {tab === 'overview' && <Overview state={state} logs={logs} problem={logsProblem} go={choose} show={show} />}
+          {tab === 'overview' && <Overview state={state} mapping={maps?.find((one) => one.id === state?.mapping)} logs={logs} problem={logsProblem} go={choose} show={show} />}
           {/* Kept while another tab is open, so the chat stays where it was */}
           <div className={`h-full ${tab === 'live' ? '' : 'hidden'}`}>
             {!online ? <EmptyLive title={waiting} go={choose} /> : frame && <iframe key={frame} title="Towbot" src={frame} className="block w-full h-full border-0" />}
           </div>
-          {tab === 'environments' && <Environments list={maps} rooms={known?.rooms} forget={forget} roomsProblem={memoryProblem} problem={mapsProblem} onChange={(one) => setMaps((all) => all?.map((e) => (e.id === one.id ? one : e)))} />}
+          {tab === 'environments' && <Environments list={maps} mapping={state?.mapping} rooms={known?.rooms} forget={forget} roomsProblem={memoryProblem} problem={mapsProblem} onChange={setMaps} />}
           {tab === 'manual' && <Manual online={online} waiting={waiting} allowed={Boolean(state?.control)} frame={frame} />}
           {tab === 'logs' && <Logs logs={logs} problem={logsProblem} open={open} show={show} close={() => setOpen(null)} />}
           {tab === 'memory' && <Memory memory={known} problem={memoryProblem} forget={forget} />}
@@ -218,7 +237,16 @@ const EmptyLive = ({ title, go }) => (
   </div>
 );
 
-function Permission({ state, onUnlocked, onLock }) {
+/** On Towbot's Wi-Fi: lets others use the chat from elsewhere, as long as this page is open. */
+const Supervise = ({ on, set }) => (
+  <p className={`flex-none flex flex-wrap items-center gap-x-3 gap-y-2 px-4 sm:px-6 py-2 text-sm border-b ${LINE} ${on ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-400/10 dark:text-emerald-200' : SOFT}`}>
+    {on ? 'You’re supervising, so Towbot can be prompted from elsewhere with the remote password. Stay beside it and keep this page in front.'
+      : 'Beside Towbot? Supervise it, and somebody else can prompt it from elsewhere.'}
+    <button type="button" onClick={() => set(!on)} className={on ? 'font-semibold underline' : PLAIN}>{on ? 'Stop supervising' : 'I’m supervising'}</button>
+  </p>
+);
+
+function Permission({ state, chat, onUnlocked, onLock }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const bar = `flex-none flex flex-wrap items-center gap-x-3 gap-y-2 px-4 sm:px-6 py-2 text-sm border-b ${LINE}`;
@@ -230,7 +258,16 @@ function Permission({ state, onUnlocked, onLock }) {
       </p>
     );
   }
-  if (!state.unlockable) return <p className={`${bar} ${SOFT}`}>You are not on Towbot’s Wi-Fi, so you can only watch and press STOP.</p>;
+  if (chat && state.invited) {
+    return (
+      <p role="status" className={`${bar} ${state.supervised ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-400/10 dark:text-emerald-200' : 'bg-amber-50 text-amber-900 dark:bg-amber-400/10 dark:text-amber-200'}`}>
+        {state.supervised ? 'Somebody beside Towbot is supervising, so you can prompt it from here.'
+          : 'Waiting for a supervisor. Somebody on Towbot’s Wi-Fi has to open this page and press “I’m supervising” under Live.'}
+        <button type="button" onClick={onLock} className="font-semibold underline">Lock</button>
+      </p>
+    );
+  }
+  if (!state.unlockable && !(chat && state.invitable)) return <p className={`${bar} ${SOFT}`}>You are not on Towbot’s Wi-Fi, so you can only watch and press STOP.</p>;
   const unlock = async (event) => {
     event.preventDefault();
     setError('');
@@ -243,7 +280,7 @@ function Permission({ state, onUnlocked, onLock }) {
   };
   return (
     <form onSubmit={unlock} className={bar}>
-      <label htmlFor="control" className={SOFT}>You are not on Towbot’s Wi-Fi, so you can only watch. Control password:</label>
+      <label htmlFor="control" className={SOFT}>You are not on Towbot’s Wi-Fi, so you can only watch. {chat && state.invitable ? 'Password to prompt it from here:' : 'Control password:'}</label>
       <input id="control" type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)}
         className={`px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 ${FOCUS}`} />
       <button type="submit" className={PRIMARY}>Unlock</button>
@@ -253,13 +290,14 @@ function Permission({ state, onUnlocked, onLock }) {
 }
 
 const clock = (time) => new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+const moment = (time) => new Date(time).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 const many = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
 const nameOf = (file) => file.slice(16).replace(/ \(\w+\)\.md$/, '');
 const dayOf = (file) => new Date(`${file.slice(0, 10)}T${file.slice(11, 13)}:${file.slice(13, 15)}`)
   .toLocaleString([], { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 
-function Overview({ state, logs, problem, go, show }) {
+function Overview({ state, mapping, logs, problem, go, show }) {
   const sum = (key) => (logs || []).reduce((total, log) => total + (log[key] || 0), 0);
   const runs = (logs || []).map((log) => log.run).filter(Boolean), worth = (run) => cost(run)?.dollars || 0;
   const total = (what) => runs.reduce((all, run) => all + what(run), 0), planned = runs.length > 0 && runs.every((run) => run.plan);
@@ -332,6 +370,16 @@ function Overview({ state, logs, problem, go, show }) {
             </table>
           )}
           {runs.length > 0 && <p className={`px-4 sm:px-5 py-3 border-t ${LINE} text-xs ${SOFT}`}>{worthNote(runs)}</p>}
+        </section>
+        <section className={`${CARD} px-4 sm:px-5 py-4`} aria-labelledby="now-live">
+          <h2 id="now-live" className="font-semibold">What’s live</h2>
+          <dl className="mt-3 grid sm:grid-cols-3 gap-4 text-sm">
+            {[['Website', `Updated ${moment(__BUILT__)}`, ''],
+              ['Towbot’s software', state?.version ? `Updated ${moment(state.version.at * 1000)}` : 'Not known yet', state?.version ? `Version ${state.version.commit}` : 'Towbot tells it when it connects'],
+              ['Mapping now', state?.mapping ? (mapping ? mapping.name || `Environment ${mapping.number}` : 'A new map') : 'Nothing', state?.mapping ? '' : state?.online ? 'No map is being made' : 'Towbot is offline']].map(([name, value, note]) => (
+                <div key={name}><dt className={SOFT}>{name}</dt><dd className="font-semibold">{value}</dd>{note && <dd className={`text-xs ${SOFT}`}>{note}</dd>}</div>
+            ))}
+          </dl>
         </section>
       </div>
     </div>

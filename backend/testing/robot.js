@@ -19,6 +19,17 @@ const online = () => Boolean(robot);
 const tell = (value) => robot && robot.socket.send(JSON.stringify(value));
 const sameWifi = (req) => online() && access.sameNetwork(access.address(req), robot.ip);
 
+// Somebody on the robot's Wi-Fi whose page says every few seconds that they are watching it. As long as one does, the chat can be used from elsewhere.
+const WATCHING = 25000;
+const watching = new Map();    // a page -> when it last said so
+const supervised = () => online() && [...watching.values()].some((at) => at > Date.now() - WATCHING);
+function supervise(page, on) {
+  for (const [id, at] of watching) if (at <= Date.now() - WATCHING) watching.delete(id);
+  if (on) watching.set(page, Date.now()); else watching.delete(page);
+}
+let mapping = null;            // the id of the map that the robot is making
+let version = null;            // {commit, at} of the robot's software, the last that was heard
+
 const HEADERS = (origins) => ({
   'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer', 'X-Robots-Tag': 'noindex',
   'X-Accel-Buffering': 'no',
@@ -43,7 +54,8 @@ function finish(id) {
 
 function lost(socket) {
   if (robot?.socket !== socket) return;
-  robot = null;
+  robot = mapping = null;
+  watching.clear();
   console.log('[testing] the robot is gone');
   for (const [id, { res }] of [...waiting]) {
     finish(id);
@@ -94,7 +106,11 @@ function hear(data, binary) {
     remember('rooms', () => memory.saveRooms(message.rooms));
   } else if (message.everywhere) {
     remember('everywhere', () => memory.saveEverywhere(message.everywhere));
+  } else if (message.version) {
+    const { commit, at } = message.version;
+    version = /^[0-9a-f]{7,40}$/.test(String(commit)) && Number.isSafeInteger(at) ? { commit: String(commit).slice(0, 7), at } : null;
   } else if (message.environments) {
+    mapping = environments.known(message.now) ? message.now : null;
     environments.missing(message.environments).then((want) => want.length && tell({ want_environments: want })).catch((error) => console.error('[testing] environments:', error.message));
   } else if (message.environment) {
     remember(`environment ${message.environment.id}`, () => environments.save(message.environment, message.map, message.scan), true);
@@ -199,4 +215,4 @@ function attach(server, origins) {
   beat.unref();
 }
 
-module.exports = { attach, pass, halt, online, sameWifi, since: () => robot?.since ?? null, driving: () => Boolean(driver) };
+module.exports = { attach, pass, halt, online, sameWifi, since: () => robot?.since ?? null, supervise, supervised, mapping: () => mapping, version: () => version, driving: () => Boolean(driver) };

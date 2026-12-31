@@ -13,17 +13,29 @@ const saysStop = (req) => /^\/api\/chats\/[\w-]+\/message$/.test(req.path) && /^
 const api = express.Router();
 api.use(access.requirePage);
 const unlocked = (req) => access.read(req.headers['x-control'], 'control');
+const invited = (req) => access.read(req.headers['x-control'], 'remote');  // may use the chat from elsewhere while somebody supervises
+const CHAT = /^\/api\/chats(\/[\w-]+\/[\w-]+)?$/;
 
 api.get('/state', (req, res) => {
   const wifi = robot.sameWifi(req), control = unlocked(req);
-  res.json({ online: robot.online(), since: robot.since(), driving: robot.driving(), wifi, control: wifi || Boolean(control), until: control?.until ?? null, unlockable: access.canUnlock() });
+  res.json({ online: robot.online(), since: robot.since(), driving: robot.driving(), wifi, control: wifi || Boolean(control), until: (control || invited(req))?.until ?? null, unlockable: access.canUnlock(),
+    supervised: robot.supervised(), invited: Boolean(invited(req)), invitable: access.canUnlock('REMOTE_PASSWORD'), mapping: robot.mapping(), version: robot.version() });
 });
 api.post('/unlock', (req, res) => {
-  if (access.admit(req, res, 'CONTROL_PASSWORD')) res.json({ control: access.sign({ kind: 'control' }, access.CONTROL_MINUTES) });
+  const which = access.admit(req, res, 'CONTROL_PASSWORD', 'REMOTE_PASSWORD');
+  if (which === 'CONTROL_PASSWORD') res.json({ control: access.sign({ kind: 'control' }, access.CONTROL_MINUTES) });
+  else if (which) res.json({ control: access.sign({ kind: 'remote' }, access.PAGE_HOURS * 60) });
+});
+// "I'm supervising", which the page repeats every few seconds.
+api.post('/supervise', (req, res) => {
+  if (typeof req.body?.page !== 'string' || !/^[\w-]{8,60}$/.test(req.body.page)) return res.status(400).json({ error: 'Which page?' });
+  if (req.body.on === true && !robot.sameWifi(req)) return res.status(403).json({ error: 'Only somebody on Towbot’s Wi-Fi can supervise it.' });
+  robot.supervise(req.body.page, req.body.on === true);
+  res.json({ supervised: robot.supervised() });
 });
 // The address of the robot's pages for this visitor. A frame can't send headers, so the permission is part of the address.
 api.post('/frame', (req, res) => {
-  res.json({ path: `/robot/${access.sign({ kind: 'frame', control: unlocked(req)?.until ?? 0 }, access.PAGE_HOURS * 60)}/` });
+  res.json({ path: `/robot/${access.sign({ kind: 'frame', control: unlocked(req)?.until ?? 0, invited: invited(req)?.until ?? 0 }, access.PAGE_HOURS * 60)}/` });
 });
 // STOP of the Manual control tab: ends the driving, disarms every chat. Needs no permission to control.
 api.post('/stop', (req, res) => {
@@ -56,8 +68,8 @@ api.get('/environments', async (req, res, next) => { try { res.json({ environmen
 for (const [what, act] of [['name', (id, body) => environments.rename(id, body?.name)], ['things', environments.change]]) {
   api.post(`/environments/:id/${what}`, async (req, res, next) => {
     try {
-      const one = await act(req.params.id, req.body);
-      if (one) res.json({ environment: one }); else res.status(404).json({ error: 'No such map' });
+      const done = await act(req.params.id, req.body), all = done && await environments.list();
+      if (done) res.json({ environment: all.find((one) => one.id === req.params.id), environments: all }); else res.status(404).json({ error: 'No such map' });
     } catch (error) { if (error.status === 400) res.status(400).json({ error: error.message }); else next(error); }
   });
 }
@@ -77,7 +89,10 @@ function frame(origins) {
     if (!pass) return res.status(401).json({ error: 'Signed out. Reload the page and sign in again.' });
     if (req.method === 'POST') {
       if (!req.is('application/json')) return res.status(415).json({ error: 'JSON only' });
-      if (!ALWAYS.test(req.path) && !saysStop(req) && !robot.sameWifi(req) && !(pass.control > Date.now())) return res.status(403).json({ error: LOCKED });
+      const chats = pass.invited > Date.now() && CHAT.test(req.path);
+      if (!ALWAYS.test(req.path) && !saysStop(req) && !robot.sameWifi(req) && !(pass.control > Date.now()) && !(chats && robot.supervised())) {
+        return res.status(403).json({ error: chats ? 'Nobody is supervising Towbot now. Ask somebody beside it to press “I’m supervising”.' : LOCKED });
+      }
     } else if (req.method !== 'GET') return res.status(405).json({ error: 'Not allowed' });
     robot.pass(req, res, req.url, origins);
   });

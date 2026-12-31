@@ -59,7 +59,7 @@ function usage(value) {
 function clean(about) {
   const size = numbers(about?.size, 2, 8000), origin = numbers(about?.origin, 2, 1000), { id, n, began, saved, cell, area } = about || {};
   if (!known(id) || !STATE.test(String(n)) || ![began, saved, cell, area].every(Number.isFinite) || !size?.every((v) => Number.isInteger(v) && v > 0) || !origin || cell <= 0) return null;
-  return { id, n: String(n), began, saved, cell, size, origin, at: numbers(about.at, 3, 1000), area, things: things(about.things), rooms: rooms(about.rooms), usage: usage(about.usage) };
+  return { id, n: String(n), began, saved, cell, size, origin, at: numbers(about.at, 3, 1000), area, things: things(about.things), rooms: rooms(about.rooms), usage: usage(about.usage), ...(known(about.place) && about.place < id && { place: about.place }) };
 }
 
 const bytes = (base64, most) => (typeof base64 === 'string' && base64.length <= most * 1.4 ? Buffer.from(base64, 'base64') : null);
@@ -94,9 +94,28 @@ const shown = ({ about, number, edits }) => ({ things: [], ...about, number, nam
 
 /** The newest first. The ids begin with the time. `edits` are the changes to `things`: {id: {label, at, size, gone}}. */
 async function list() {
-  if (!stored()) return [...kept.keys()].sort().reverse().map((id) => shown(kept.get(id)));
+  if (!stored()) return together([...kept.keys()].sort().reverse().map((id) => shown(kept.get(id))));
   await table();
-  return (await pool.query('SELECT about, number, edits FROM testing_environments ORDER BY id DESC')).rows.map(shown);
+  return together((await pool.query('SELECT about, number, edits FROM testing_environments ORDER BY id DESC')).rows.map(shown));
+}
+
+/** Maps of one place get the same `place`, number and name. The robot recognises a place by its walls, and people by giving two maps the same name. */
+function together(maps) {
+  const places = new Map(), names = new Map();
+  for (const one of [...maps].reverse()) {  // the oldest first
+    const place = one.place || one.id;
+    places.set(place, [...(places.get(place) || []), one]);
+  }
+  for (const [place, some] of [...places]) {
+    const name = some.find((one) => one.name)?.name, first = name && names.get(name);
+    if (first) { places.get(first).push(...some); places.delete(place); } else if (name) names.set(name, place);
+  }
+  const found = new Map();
+  for (const [place, some] of places) {
+    const name = some.find((one) => one.name)?.name || '', number = Math.min(...some.map((one) => one.number));
+    for (const one of some) found.set(one.id, { ...one, place, name, number });
+  }
+  return maps.map((one) => found.get(one.id));
 }
 
 let turn = Promise.resolve();
@@ -117,7 +136,13 @@ function edit(id, change) {
   return next;
 }
 const wrong = (text) => Object.assign(new Error(text), { status: 400 });
-const rename = (id, name) => edit(id, (edits) => { edits.name = words(name, NAME); });
+/** Gives the place on this map a name, on all its maps. */
+async function rename(id, name) {
+  const all = await list(), one = all.find((e) => e.id === id);
+  let done = null;
+  for (const { id: each } of all.filter((e) => one && e.place === one.place)) done = await edit(each, (edits) => { edits.name = words(name, NAME); });
+  return done;
+}
 
 /** {id (none for a new one), label, at, size}; with gone: true it isn't an object, or not any more; {restore: true} brings those back. */
 const change = (id, body) => edit(id, ({ things: all }) => {
@@ -139,4 +164,4 @@ async function file(id, what) {
   return (await pool.query(`SELECT ${what} AS file FROM testing_environments WHERE id = $1`, [id])).rows[0]?.file ?? null;
 }
 
-module.exports = { clean, run, missing, save, list, file, rename, change, kept };
+module.exports = { known, clean, run, missing, save, list, file, rename, change, kept };

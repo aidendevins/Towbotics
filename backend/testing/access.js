@@ -1,6 +1,7 @@
 // Who may do what on /admin and /testing. Variables of the server, all optional:
 //   ADMIN_PASSWORD    opens /admin and /testing (which show everything). Without it: BUILT_IN below
 //   CONTROL_PASSWORD  lets somebody who isn't on the robot's Wi-Fi control it
+//   REMOTE_PASSWORD   lets somebody who isn't on the robot's Wi-Fi use the chat, only while somebody on it supervises. Without it: BUILT_IN below
 //   ROBOT_KEY         proves that the robot is the robot. Without it: its fingerprint in robot-key.json, which is no secret
 const crypto = require('crypto');
 const net = require('net');
@@ -10,15 +11,16 @@ const PAGE_HOURS = 12;
 const CONTROL_MINUTES = 60;
 // The owner wants a short page password for now (2026-12-27). It only shows things; the one that moves the robot stays long.
 // Anybody who can read this code knows it. To change it, set ADMIN_PASSWORD on the server; that needs no new code.
-const BUILT_IN = '0612';
-const SHORTEST = { ADMIN_PASSWORD: 4, CONTROL_PASSWORD: 10 };
+// The one for the chat is his too (2026-12-30). What protects the robot there is the person beside it: see supervised() in robot.js.
+const BUILT_IN = { ADMIN_PASSWORD: '0612', REMOTE_PASSWORD: '1659' };
+const SHORTEST = { ADMIN_PASSWORD: 4, REMOTE_PASSWORD: 4, CONTROL_PASSWORD: 10 };
 const WINDOW = 15 * 60 * 1000;
 const TRIES = 5;          // wrong passwords from one address in WINDOW
 const TRIES_ALL = 60;     // from everybody together
 
 const password = (name) => {
-  const value = process.env[name] || (name === 'ADMIN_PASSWORD' ? BUILT_IN : '');
-  if (name === 'CONTROL_PASSWORD' && value === (process.env.ADMIN_PASSWORD || BUILT_IN)) return null;  // then it would protect nothing
+  const value = process.env[name] || (BUILT_IN[name] || '');
+  if (name !== 'ADMIN_PASSWORD' && value === (process.env.ADMIN_PASSWORD || BUILT_IN.ADMIN_PASSWORD)) return null;  // then it would protect nothing
   return value.length >= SHORTEST[name] ? value : null;  // a short one counts as none, so nobody gets in with it
 };
 const digest = (text) => crypto.createHash('sha256').update(String(text)).digest();
@@ -26,7 +28,7 @@ const equal = (a, b) => crypto.timingSafeEqual(digest(a), digest(b));
 
 // Changing a password signs everybody out. Without ROBOT_KEY a restart does too.
 const spare = crypto.randomBytes(32).toString('hex');
-const secret = () => digest(['towbotic', process.env.ADMIN_PASSWORD, process.env.CONTROL_PASSWORD, process.env.ROBOT_KEY || spare].join('\n'));
+const secret = () => digest(['towbotic', process.env.ADMIN_PASSWORD, process.env.CONTROL_PASSWORD, process.env.REMOTE_PASSWORD, process.env.ROBOT_KEY || spare].join('\n'));
 const seal = (text) => crypto.createHmac('sha256', secret()).update(text).digest('base64url');
 
 function sign(value, minutes) {
@@ -74,10 +76,10 @@ function recent(key) {
   return times;
 }
 
-/** Checks a password and answers the request when it is wrong. */
-function admit(req, res, name) {
-  const right = password(name), from = address(req) || 'unknown';
-  if (!right) {
+/** Checks a password, which may be any of these. Returns the name of the one that it is, or answers the request when it is wrong. */
+function admit(req, res, name, ...others) {
+  const right = [name, ...others].filter(password), from = address(req) || 'unknown';
+  if (!right.length) {
     res.status(503).json({ error: `${name} is not set on the server, is shorter than ${SHORTEST[name]} characters, or is the same as the other password.` });
     return false;
   }
@@ -85,16 +87,17 @@ function admit(req, res, name) {
     res.status(429).json({ error: 'Too many wrong passwords. Try again in 15 minutes.' });
     return false;
   }
-  if (equal(req.body?.password || '', right)) {
+  const given = right.find((one) => equal(req.body?.password || '', password(one)));
+  if (given) {
     wrong.delete(from);
-    return true;
+    return given;
   }
   for (const key of [from, '*']) wrong.set(key, [...recent(key), Date.now()]);
   res.status(401).json({ error: 'Incorrect password' });
   return false;
 }
 
-const canUnlock = () => Boolean(password('CONTROL_PASSWORD'));
+const canUnlock = (name = 'CONTROL_PASSWORD') => Boolean(password(name));
 
 const bearer = (req) => (req.headers.authorization || '').replace(/^Bearer /, '');
 const signedIn = (req) => read(bearer(req), 'page');

@@ -77,12 +77,12 @@ test('a password that is short, missing or used twice lets nobody in', async () 
     assert.equal((await call('/api/login', { token: null, body: { password: '0612' } })).status, 200);
     process.env.CONTROL_PASSWORD = '4711';
     const short = access.sign({ kind: 'page' }, 5);
-    assert.equal((await call('/api/testing/unlock', { token: short, body: { password: '4711' } })).status, 503);
+    assert.equal((await call('/api/testing/unlock', { token: short, body: { password: '4711' } })).status, 401);
     assert.equal((await call('/api/testing/state', { token: short })).value.unlockable, false);
     process.env.ADMIN_PASSWORD = ADMIN_PASSWORD;
     process.env.CONTROL_PASSWORD = ADMIN_PASSWORD;
     const token = access.sign({ kind: 'page' }, 5);
-    assert.equal((await call('/api/testing/unlock', { token, body: { password: ADMIN_PASSWORD } })).status, 503);
+    assert.equal((await call('/api/testing/unlock', { token, body: { password: ADMIN_PASSWORD } })).status, 401);
   } finally { Object.assign(process.env, { ADMIN_PASSWORD, CONTROL_PASSWORD }); }
 });
 test('away from home everything can be seen and only STOP can be pressed', async () => {
@@ -105,6 +105,54 @@ test('on the Wi-Fi of the robot, or with the second password, control works', as
   assert.equal((await call('/api/testing/state', { control })).value.control, true);
   assert.equal((await call('/api/testing/state')).value.control, false);
   assert.equal((await call('/api/testing/state', { ip: HOME })).value.wifi, true);
+});
+test('the chat can be used from elsewhere with its password, only while somebody at home supervises', async () => {
+  const { control } = (await call('/api/testing/unlock', { body: { password: '1659' } })).value, at = await frame({ control });
+  const say = async (path = 'api/chats/x/message', ip = AWAY) => (await call(at + path, { ip, body: { text: 'go' } })).status;
+  const watch = async (on, options) => (await call('/api/testing/supervise', { ip: HOME, body: { page: 'page-at-home', on }, ...options })).status;
+  const state = async () => { const { control: all, invited, supervised } = (await call('/api/testing/state', { control })).value; return [all, invited, supervised]; };
+  assert.deepEqual([await say(), await state()], [403, [false, true, false]]);
+  assert.deepEqual([await watch(true, { ip: AWAY }), await watch(true, { token: null }), await watch(true, { body: { on: true } }), await say()], [403, 401, 400, 403]);
+  assert.deepEqual([await watch(true), await say(), await say('api/chats'), await say('api/chats/x/arm'), await state()], [200, 200, 200, 200, [false, true, true]]);
+  assert.deepEqual([await say('api/rooms/x/delete'), await say(`api/lessons/${'a'.repeat(12)}/forget`), await say('api/live/things')], [403, 403, 403]);
+  assert.equal((await call(`${await frame()}api/chats/x/message`, { body: { text: 'go' } })).status, 403);  // without that password
+  const { got } = await wheel({ control });
+  assert.match((await until(() => got.find((m) => m.off))).why, /locked/);  // manual control has no collision guard
+  assert.deepEqual([await watch(false), await say()], [200, 403]);
+  const real = Date.now;
+  try { await watch(true); Date.now = () => real() + 26000; assert.equal(await say(), 403); } finally { Date.now = real; }  // the page at home was closed
+  await watch(true);
+  robot.terminate();
+  await until(() => robot.readyState === 3);
+  await new Promise((r) => setTimeout(r, 20));
+  robot = await plug();
+  assert.equal(await say(), 403);
+});
+test('the page knows which map is being made, and which software the robot has', async () => {
+  const id = '20261230T041756Z-f1de1d53', state = async () => (await call('/api/testing/state')).value;
+  robot.send(JSON.stringify({ version: { commit: 'c5a4876'.padEnd(40, '0'), at: 1798700000 } }));
+  robot.send(JSON.stringify({ environments: {}, now: id }));
+  for (let i = 0; i < 100 && !(await state()).mapping; i += 1) await new Promise((r) => setTimeout(r, 10));
+  const { mapping, version } = await state();
+  assert.deepEqual([mapping, version], [id, { commit: 'c5a4876', at: 1798700000 }]);
+  robot.terminate();
+  for (let i = 0; i < 100 && (await state()).online; i += 1) await new Promise((r) => setTimeout(r, 10));
+  assert.equal((await state()).mapping, null);
+});
+test('maps of one place are one environment, with one name', async () => {
+  const here = require('./environments'), ids = [1, 2, 3, 4].map((n) => `2030010${n}T000000Z-aaaaaaaa`), png = '\x89PNG\r\n\x1a\n';
+  const one = (id, more) => ({ id, n: 'a'.repeat(16), began: 1, saved: 2, cell: 0.05, size: [1, 1], origin: [0, 0], area: 9, ...more });
+  try {
+    for (const [i, id] of ids.entries()) await here.save(one(id, i === 2 ? { place: ids[0] } : i === 3 ? { place: '../x' } : {}), Buffer.from(png, 'latin1').toString('base64'));
+    const now = async () => (await here.list()).filter((e) => ids.includes(e.id)).reverse().map((e) => [ids.indexOf(e.place), e.name]);
+    assert.deepEqual(await now(), [[0, ''], [1, ''], [0, ''], [3, '']]);
+    await here.rename(ids[2], 'Home');
+    assert.deepEqual(await now(), [[0, 'Home'], [1, ''], [0, 'Home'], [3, '']]);
+    await here.rename(ids[3], 'Home');  // somebody says that it is the same place
+    assert.deepEqual(await now(), [[0, 'Home'], [1, ''], [0, 'Home'], [0, 'Home']]);
+    assert.equal(new Set((await here.list()).filter((e) => e.name === 'Home').map((e) => e.number)).size, 1);
+    assert.equal(await here.rename('20200101T000000Z-aaaaaaaa', 'x'), null);
+  } finally { ids.forEach((id) => here.kept.delete(id)); }
 });
 test('the Wi-Fi check compares networks and trusts nothing else', () => {
   const same = access.sameNetwork;

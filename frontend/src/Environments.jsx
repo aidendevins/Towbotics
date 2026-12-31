@@ -52,7 +52,7 @@ async function send(one, what, body) {
   const reply = await fetch(`${API_URL}/testing/environments/${one.id}/${what}`, { method: 'POST', headers: { ...auth(), 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
   const value = await reply.json().catch(() => ({}));
   if (!reply.ok) throw new Error(value.error || 'That couldn’t be saved.');
-  return value.environment;
+  return value.environments;
 }
 
 const called = (one) => one.name || `Environment ${one.number}`;
@@ -173,7 +173,7 @@ function Chats({ one }) {
           {[...runs].reverse().map((r) => {
             const worth = cost(r);
             return (
-              <li key={r.id} className="py-3 flex flex-wrap gap-x-4 gap-y-1">
+              <li key={`${r.id} ${r.began}`} className="py-3 flex flex-wrap gap-x-4 gap-y-1">
                 <span className="flex-1 min-w-48"><span className="block font-semibold">{r.title || 'Chat'}</span><span className={SOFT}>{day(r.began)}, {time(r.began)} to {time(r.ended)}</span></span>
                 <span className="sm:text-right"><span className="block font-semibold">{lasting(r.ended - r.began)}{worth ? `, about ${money(worth.dollars)}` : ''}</span>
                   {r.working !== null && <span className={SOFT}>{lasting(r.working)} working, {lasting(r.driving || 0)} driving</span>}</span>
@@ -193,6 +193,22 @@ function Chats({ one }) {
       </details>
     </div>
   );
+}
+
+const Live = () => <span className="font-semibold text-emerald-700 dark:text-emerald-300">live now</span>;
+
+/** The maps by place: [{runs: the newest first, fullest: the one that shows most, usage: of all chats there}]. */
+function gathered(list) {
+  const places = new Map();
+  for (const one of list || []) places.set(one.place, [...(places.get(one.place) || []), one]);
+  return [...places.values()].map((runs) => {
+    const usages = runs.map((e) => e.usage).filter(Boolean), models = {};
+    for (const [model, part] of usages.flatMap((u) => Object.entries(u.models))) {
+      models[model] = Object.fromEntries(Object.entries(part).map(([key, v]) => [key, v + (models[model]?.[key] || 0)]));
+    }
+    return { runs, fullest: runs.reduce((a, b) => (b.area > a.area ? b : a)),
+      usage: { chats: usages.reduce((n, u) => n + u.chats, 0), models, runs: usages.flatMap((u) => u.runs || []).sort((a, b) => a.began - b.began) } };
+  });
 }
 
 /** Asks for the name of an environment that has none, or changes it. */
@@ -434,27 +450,29 @@ function Clean({ one, known, unknown, forget, onChange }) {
 }
 
 /** The maps that Towbot has made, one for each time its mapping began. The robot sends them by itself. */
-export default function Environments({ list, rooms, forget, roomsProblem, problem, onChange }) {
+export default function Environments({ list, mapping, rooms, forget, roomsProblem, problem, onChange }) {
   const [id, setId] = useState(null), [view, setView] = useState('clean'), [later, setLater] = useState([]), [naming, setNaming] = useState(null);
-  const one = list?.find((e) => e.id === id) || list?.[0], now = view === 'scan' && !one?.points ? 'walls' : view;
-  const asks = one && (naming === one.id || (!one.name && !later.includes(one.id)));
+  const places = useMemo(() => gathered(list), [list]);
+  const place = places.find((p) => p.runs.some((e) => e.id === id)) || places.find((p) => p.runs.some((e) => e.id === mapping)) || places[0];
+  const one = place?.runs.find((e) => e.id === id) || place?.fullest, live = (e) => e.id === mapping, now = view === 'scan' && !one?.points ? 'walls' : view;
+  const asks = one && (naming === one.place || (!one.name && !later.includes(one.place)));
   return (
     <div className="h-full overflow-auto">
       <div className="max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
-        <p className={`text-sm ${SOFT}`}>One map for each run. Towbot begins a new one whenever it is switched on, and the old ones stay here.</p>
+        <p className={`text-sm ${SOFT}`}>One environment for each place. When Towbot is switched on somewhere it knows, the new map joins that place once it has seen enough of the same walls.</p>
         {problem && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{problem}</p>}
         {!list && !problem && <p className={`text-sm ${SOFT}`}>Loading…</p>}
         {list && !one && <p className={`${CARD} p-8 text-center text-sm ${SOFT}`}>No saved maps yet. Towbot sends its map here a few minutes after it has started to drive.</p>}
         {one && (
           <>
             <ul className="flex gap-3 overflow-x-auto -mx-1 px-1 py-1" aria-label="Saved maps">
-              {list.map((e) => (
-                <li key={e.id} className="flex-none">
-                  <button type="button" aria-pressed={e === one} onClick={() => setId(e.id)}
-                    className={`block w-40 rounded-xl overflow-hidden border text-left bg-white dark:bg-slate-900 shadow-sm ${FOCUS} ${e === one ? 'border-blue-600 ring-2 ring-blue-600' : `${LINE} hover:border-slate-400 dark:hover:border-slate-600`}`}>
-                    <Flat one={e} small />
-                    <span className="block px-3 pt-2 text-sm font-semibold truncate">{called(e)}</span>
-                    <span className={`block px-3 pb-2 text-xs ${SOFT}`}>{day(e.began)}, {time(e.began)}</span>
+              {places.map((p) => (
+                <li key={p.fullest.place} className="flex-none">
+                  <button type="button" aria-pressed={p === place} onClick={() => setId(p.fullest.id)}
+                    className={`block w-40 rounded-xl overflow-hidden border text-left bg-white dark:bg-slate-900 shadow-sm ${FOCUS} ${p === place ? 'border-blue-600 ring-2 ring-blue-600' : `${LINE} hover:border-slate-400 dark:hover:border-slate-600`}`}>
+                    <Flat one={p.fullest} small />
+                    <span className="block px-3 pt-2 text-sm font-semibold truncate">{called(p.fullest)}</span>
+                    <span className={`block px-3 pb-2 text-xs ${SOFT}`}>{p.runs.some(live) ? <Live /> : `${day(p.runs[0].began)}, ${time(p.runs[0].began)}`}{p.runs.length > 1 && `, ${p.runs.length} maps`}</span>
                   </button>
                 </li>
               ))}
@@ -463,8 +481,8 @@ export default function Environments({ list, rooms, forget, roomsProblem, proble
               <div className={`px-4 sm:px-5 py-4 border-b ${LINE} flex flex-wrap items-center gap-3`}>
                 <div className="mr-auto">
                   <h2 id="environment-name" className="text-lg font-semibold inline break-words">{called(one)}</h2>
-                  {!asks && <button type="button" onClick={() => setNaming(one.id)} className={`ml-2 text-sm font-semibold text-blue-600 dark:text-blue-400 hover:underline ${FOCUS}`}>{one.name ? 'Rename' : 'Name it'}</button>}
-                  <p className={`text-sm ${SOFT}`}>{day(one.began)}, {span(one)}, {Math.round(one.area)} m² of floor seen</p>
+                  {!asks && <button type="button" onClick={() => setNaming(one.place)} className={`ml-2 text-sm font-semibold text-blue-600 dark:text-blue-400 hover:underline ${FOCUS}`}>{one.name ? 'Rename' : 'Name it'}</button>}
+                  <p className={`text-sm ${SOFT}`}>{day(one.began)}, {span(one)}, {Math.round(one.area)} m² of floor seen{live(one) && <>, <Live /></>}</p>
                 </div>
                 <div className="inline-flex flex-wrap rounded-lg bg-slate-200/70 dark:bg-slate-800 p-1" role="group" aria-label="How to show it">
                   {VIEWS.map(([key, name]) => (
@@ -473,9 +491,19 @@ export default function Environments({ list, rooms, forget, roomsProblem, proble
                   ))}
                 </div>
               </div>
-              {asks && <Name key={one.id} one={one} names={[...new Set(list.map((e) => e.name).filter(Boolean))]} onChange={onChange} onDone={() => { setNaming(null); setLater((ids) => [...ids, one.id]); }} />}
+              {place.runs.length > 1 && (
+                <div className={`px-4 sm:px-5 py-3 border-b ${LINE} flex flex-wrap items-center gap-2 text-sm`} role="group" aria-label="Maps of this place">
+                  <span className={`mr-1 ${SOFT}`}>{place.runs.length} maps of this place:</span>
+                  {place.runs.map((e) => (
+                    <button key={e.id} type="button" aria-pressed={e === one} onClick={() => setId(e.id)} className={`rounded-full border px-3 py-1 ${FOCUS} ${e === one ? 'border-blue-600 text-blue-700 dark:text-blue-300 font-semibold' : `${LINE} hover:bg-slate-100 dark:hover:bg-slate-800`}`}>
+                      {day(e.began)}, {time(e.began)}{live(e) && <>, <Live /></>}{e === place.fullest && ', most complete'}
+                    </button>
+                  ))}
+                </div>
+              )}
+              {asks && <Name key={one.place} one={one} names={[...new Set(list.map((e) => e.name).filter(Boolean))]} onChange={onChange} onDone={() => { setNaming(null); setLater((ids) => [...ids, one.place]); }} />}
               {now === 'clean' ? <Clean one={one} known={rooms} unknown={roomsProblem && `The rooms could not be loaded. ${roomsProblem}`} forget={forget} onChange={onChange} /> : now === 'flat' ? <Flat one={one} /> : <Solid one={one} view={now} />}
-              <Chats one={one} />
+              <Chats one={place} />
             </section>
           </>
         )}
