@@ -21,11 +21,12 @@ const SOFT = 'text-slate-500 dark:text-slate-400';
 const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-600';
 const PRIMARY = `rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-semibold px-3.5 py-2.5 shadow-sm disabled:opacity-40 disabled:hover:bg-blue-600 ${FOCUS}`;
 const PLAIN = `rounded-lg border ${LINE} bg-white dark:bg-slate-900 hover:bg-slate-50 dark:hover:bg-slate-800 text-sm font-semibold px-3.5 py-2.5 shadow-sm ${FOCUS}`;
-const PAGE = Array.from(crypto.getRandomValues(new Uint8Array(12)), (v) => v.toString(16).padStart(2, '0')).join('');  // this page, for the server
+const PAGE = sessionStorage.getItem('towbotic.me') || Array.from(crypto.getRandomValues(new Uint8Array(12)), (v) => v.toString(16).padStart(2, '0')).join('');  // this page, for the server. A reload keeps it
+sessionStorage.setItem('towbotic.me', PAGE);
 const controlToken = () => sessionStorage.getItem(CONTROL) || '';
 
 async function ask(path, method = 'GET', patience = 15000, body = undefined) {
-  const reply = await fetch(`${API_URL}/testing${path}`, { method, signal: AbortSignal.timeout(patience), headers: { ...auth(), 'X-Control': controlToken(), ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) });
+  const reply = await fetch(`${API_URL}/testing${path}`, { method, signal: AbortSignal.timeout(patience), headers: { ...auth(), 'X-Control': controlToken(), 'X-Page': PAGE, ...(body && { 'Content-Type': 'application/json' }) }, body: body && JSON.stringify(body) });
   const value = await reply.json().catch(() => ({}));
   if (!reply.ok) throw Object.assign(new Error(value.error || 'Something went wrong.'), { status: reply.status });
   return value;
@@ -118,6 +119,31 @@ export default function Testing() {
     };
   }, [inside, watching, look]);
 
+  // While this is open on Towbot's Wi-Fi, a device elsewhere may take over what was armed here. The browser answers the server's pings by
+  // itself, in a background tab too.
+  const near = inside && Boolean(state?.wifi);
+  useEffect(() => {
+    if (!near) return undefined;
+    let socket, timer, over = false;
+    const open = () => {
+      socket = new WebSocket(`${SERVER.replace(/^http/, 'ws')}/here`);
+      socket.onopen = () => socket.send(JSON.stringify({ page: pageToken(), who: PAGE }));
+      socket.onclose = () => { if (!over) timer = setTimeout(open, 2000); };
+    };
+    open();
+    return () => { over = true; clearTimeout(timer); socket.close(); };
+  }, [near]);
+  // A laptop that falls asleep would end it, so its screen stays on. Browsers allow that only for a page that can be seen.
+  const holding = near && Boolean(state.handover?.mine);
+  useEffect(() => {
+    if (!holding || !navigator.wakeLock) return undefined;
+    let lock, over = false;
+    const keep = () => !document.hidden && navigator.wakeLock.request('screen').then((one) => { if (over) one.release(); else lock = one; }, () => {});
+    keep();
+    document.addEventListener('visibilitychange', keep);
+    return () => { over = true; document.removeEventListener('visibilitychange', keep); lock?.release(); };
+  }, [holding]);
+
   if (!inside) return <Login title="Towbot console" subtitle="The same password as /admin" onDone={() => setInside(true)} />;
 
   const choose = (id) => { setTab(id); history.replaceState(null, '', `#${id}`); };
@@ -160,13 +186,14 @@ export default function Testing() {
           <h1 className="text-lg font-semibold mr-auto">{TABS.find(([id]) => id === tab)[1]}</h1>
           <span role="status" className="flex flex-wrap gap-2">
             {problem ? <Badge tone="warn">{problem}</Badge> : <Badge tone={state?.online ? 'good' : 'calm'}>{!state ? 'Connecting…' : state.online ? 'Towbot online' : 'Towbot offline'}</Badge>}
-            {state?.online && <Badge tone={state.wifi || (!state.control && state.invited && state.supervised) ? 'good' : state.control ? 'warn' : 'calm'}>{state.wifi ? 'Control: on its Wi-Fi' : state.control ? `Control until ${clock(state.until)}` : state.invited && state.supervised ? 'Chat: supervised' : 'Watch only'}</Badge>}
+            {state?.online && <Badge tone={state.handover?.boss === 'other' ? 'warn' : state.wifi || state.handover?.boss === 'me' || (!state.control && state.invited && state.supervised) ? 'good' : state.control ? 'warn' : 'calm'}>{state.handover?.boss ? (state.handover.boss === 'me' ? 'You have control' : 'Another device has control') : state.wifi ? 'Control: on its Wi-Fi' : state.control ? `Control until ${clock(state.until)}` : state.invited && state.supervised ? 'Chat: supervised' : 'Watch only'}</Badge>}
             {watching && state?.online && <Badge tone="good">You’re supervising</Badge>}
           </span>
           <button type="button" onClick={leave} className={`lg:hidden text-sm ${SOFT}`}>Log out</button>
         </header>
-        {tab === 'live' && state?.online && state.wifi && state.invitable && <Supervise on={watching} set={setWatching} />}
-        {(tab === 'live' || tab === 'manual') && state?.online && !state.wifi && <Permission chat={tab === 'live'} state={state} onUnlocked={unlocked} onLock={() => { sessionStorage.removeItem(CONTROL); unlocked(); }} />}
+        {tab === 'live' && state?.online && state.wifi && state.invitable && (watching || !state.handover) && <Supervise on={watching} set={setWatching} />}
+        {(tab === 'live' || tab === 'manual') && state?.online && !state.wifi && !(state.handover && (state.invited || state.control)) && <Permission chat={tab === 'live'} state={state} onUnlocked={unlocked} onLock={() => { sessionStorage.removeItem(CONTROL); unlocked(); }} />}
+        {state?.online && state.handover && (state.wifi || state.invited || state.control) && <Handover state={state} look={look} />}
         <main className="flex-1 min-h-0">
           {tab === 'overview' && <Overview state={state} mapping={maps?.find((one) => one.id === state?.mapping)} logs={logs} problem={logsProblem} go={choose} show={show} />}
           {/* Kept while another tab is open, so the chat stays where it was */}
@@ -246,6 +273,24 @@ const Supervise = ({ on, set }) => (
   </p>
 );
 
+/** Towbot was armed on a laptop that is still on its Wi-Fi, so another device may take over. */
+function Handover({ state: { handover: { mine, boss }, wifi, invitable }, look }) {
+  const [error, setError] = useState('');
+  const take = (on) => ask('/take', 'POST', 8000, { on }).then(() => setError(''), (problem) => setError(problem.message)).then(look);
+  const [text, button, on] = boss === 'me' ? ['You have control. It lasts while the laptop that armed Towbot stays on its Wi-Fi with this page open.', 'Give it back', false]
+    : boss ? ['Another device has taken over Towbot. STOP still works here.', mine ? 'Take it back' : 'Take over', true]
+      : mine ? [invitable ? 'You armed Towbot here, so your phone can take over from anywhere. Keep this page open and this laptop awake. STOP here ends that.' : 'You armed Towbot here.']
+        : ['Towbot was armed on a laptop on its Wi-Fi. You can take over completely.', 'Take over', true];
+  return (
+    <div role="status" className={`flex-none flex flex-wrap items-center gap-x-3 gap-y-2 px-4 sm:px-6 py-2 text-sm border-b ${LINE} ${boss === 'other' ? 'bg-amber-50 text-amber-900 dark:bg-amber-400/10 dark:text-amber-200' : 'bg-emerald-50 text-emerald-900 dark:bg-emerald-400/10 dark:text-emerald-200'}`}>
+      {text}
+      {button && <button type="button" onClick={() => take(on)} className={on ? PRIMARY : 'py-1 font-semibold underline'}>{button}</button>}
+      {boss === 'me' && !wifi && <span>Make sure somebody is beside Towbot.</span>}
+      {error && <span role="alert" className="text-red-600 dark:text-red-400">{error}</span>}
+    </div>
+  );
+}
+
 function Permission({ state, chat, onUnlocked, onLock }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -262,12 +307,13 @@ function Permission({ state, chat, onUnlocked, onLock }) {
     return (
       <p role="status" className={`${bar} ${state.supervised ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-400/10 dark:text-emerald-200' : 'bg-amber-50 text-amber-900 dark:bg-amber-400/10 dark:text-amber-200'}`}>
         {state.supervised ? 'Somebody beside Towbot is supervising, so you can prompt it from here.'
-          : 'Waiting for a supervisor. Somebody on Towbot’s Wi-Fi has to open this page and press “I’m supervising” under Live.'}
+          : 'Waiting for a supervisor. Somebody on Towbot’s Wi-Fi has to open this page and press “I’m supervising” under Live, or arm Towbot there.'}
         <button type="button" onClick={onLock} className="font-semibold underline">Lock</button>
       </p>
     );
   }
-  if (!state.unlockable && !(chat && state.invitable)) return <p className={`${bar} ${SOFT}`}>You are not on Towbot’s Wi-Fi, so you can only watch and press STOP.</p>;
+  const remote = (chat || state.handover) && state.invitable;
+  if (!state.unlockable && !remote) return <p className={`${bar} ${SOFT}`}>You are not on Towbot’s Wi-Fi, so you can only watch and press STOP.</p>;
   const unlock = async (event) => {
     event.preventDefault();
     setError('');
@@ -280,7 +326,7 @@ function Permission({ state, chat, onUnlocked, onLock }) {
   };
   return (
     <form onSubmit={unlock} className={bar}>
-      <label htmlFor="control" className={SOFT}>You are not on Towbot’s Wi-Fi, so you can only watch. {chat && state.invitable ? 'Password to prompt it from here:' : 'Control password:'}</label>
+      <label htmlFor="control" className={SOFT}>You are not on Towbot’s Wi-Fi, so you can only watch. {remote ? (state.handover ? 'Towbot was armed on a laptop there. Password to take over:' : 'Password to prompt it from here:') : 'Control password:'}</label>
       <input id="control" type="password" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)}
         className={`px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 ${FOCUS}`} />
       <button type="submit" className={PRIMARY}>Unlock</button>
@@ -429,7 +475,7 @@ function Manual({ online, waiting, allowed, frame }) {
     setStarting(true);
     const socket = new WebSocket(`${SERVER.replace(/^http/, 'ws')}/drive`);
     Object.assign(now.current, { socket, beat: 0 });
-    socket.onopen = () => socket.send(JSON.stringify({ page: pageToken(), control: controlToken() }));
+    socket.onopen = () => socket.send(JSON.stringify({ page: pageToken(), control: controlToken(), who: PAGE }));
     socket.onmessage = ({ data }) => {
       if (socket !== now.current.socket) return;
       const message = JSON.parse(data);

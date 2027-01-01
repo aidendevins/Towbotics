@@ -12,9 +12,9 @@ const access = require('./access');
 const { server } = require('../server');
 let base, robot, heard, page, says = 200;  // how the robot answers
 
-const call = async (path, { ip = AWAY, body, token = page, control, method } = {}) => {
+const call = async (path, { ip = AWAY, body, token = page, control, method, who } = {}) => {
   const reply = await fetch(base + path, { method: method || (body ? 'POST' : 'GET'), body: body && JSON.stringify(body), headers: {
-    'x-real-ip': ip, 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }), ...(control && { 'x-control': control }) } });
+    'x-real-ip': ip, 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }), ...(control && { 'x-control': control }), ...(who && { 'x-page': who }) } });
   const text = await reply.text();
   let value; try { value = JSON.parse(text); } catch { value = text; }
   return { status: reply.status, value, headers: reply.headers };
@@ -41,7 +41,7 @@ const wheel = async (options = {}) => {
   const socket = new WebSocket(base.replace('http', 'ws') + '/drive', { headers: { origin: options.origin || SITE, 'x-real-ip': options.ip || AWAY } }), got = [];
   socket.on('message', (data) => got.push(JSON.parse(data)));
   await once(socket, 'open');
-  socket.send(JSON.stringify({ page: 'page' in options ? options.page : page, control: options.control }));
+  socket.send(JSON.stringify({ page: 'page' in options ? options.page : page, control: options.control, who: options.who }));
   return { socket, got };
 };
 const frame = async (options) => (await call('/api/testing/frame', { body: {}, ...options })).value.path;
@@ -127,6 +127,105 @@ test('the chat can be used from elsewhere with its password, only while somebody
   await new Promise((r) => setTimeout(r, 20));
   robot = await plug();
   assert.equal(await say(), 403);
+});
+let LAPTOP, PHONE, pages = 0;
+const sit = async (who = LAPTOP, ip = HOME) => {  // a page that is open
+  const socket = new WebSocket(base.replace('http', 'ws') + '/here', { headers: { origin: SITE, 'x-real-ip': ip } });
+  await once(socket, 'open');
+  socket.send(JSON.stringify({ page, who }));
+  await new Promise((r) => setTimeout(r, 30));
+  return socket;
+};
+const pair = async () => {
+  await call('/api/testing/stop', { ip: HOME, body: {} });  // ends what the test before left
+  [LAPTOP, PHONE] = [`laptop-page-${pages += 1}`, `phone-page-${pages}`];
+  const { control } = (await call('/api/testing/unlock', { body: { password: '1659' } })).value;
+  const phone = { control, who: PHONE }, laptop = { ip: HOME, who: LAPTOP }, home = await frame(laptop), away = await frame(phone);
+  return { phone, laptop, arm: async (path = 'api/chats/x/arm') => (await call(home + path, { ip: HOME, body: {} })).status,
+    atHome: async (path = 'api/chats/x/message') => (await call(home + path, { ip: HOME, body: { text: 'go' } })).status,
+    onPhone: async (path = 'api/chats/x/message') => (await call(away + path, { body: { text: 'go' } })).status,
+    take: async (who, on = true) => (await call('/api/testing/take', { ...who, body: { on } })).status,
+    state: async (who) => { const { control: may, handover } = (await call('/api/testing/state', who)).value; return [may, handover]; } };
+};
+test('what was armed on a laptop at home can be taken over completely from elsewhere', async () => {
+  const { phone, laptop, arm, atHome, onPhone, take, state } = await pair(), here = await sit();
+  assert.deepEqual([await take(phone), await onPhone(), await state(phone)], [409, 403, [false, null]]);  // not armed
+  says = 400;
+  try { await arm(); assert.equal(await take(phone), 409); } finally { says = 200; }  // the robot refused to arm
+  assert.equal(await arm(), 200);
+  assert.deepEqual([await state(laptop), await state(phone)], [[true, { mine: true, boss: null }], [false, { mine: false, boss: null }]]);
+  assert.equal(await onPhone(), 403);  // not by itself
+  assert.deepEqual([await take({ who: PHONE }), await take({ control: phone.control })], [403, 400]);  // without the password, without a name
+  assert.equal(await take(phone), 200);
+  for (const path of ['api/chats', 'api/chats/x/message', 'api/chats/x/arm', 'api/rooms/x/delete', `api/lessons/${'a'.repeat(12)}/forget`]) assert.deepEqual([await onPhone(path), await atHome(path)], [200, 403], path);
+  assert.deepEqual([await state(laptop), await state(phone)], [[false, { mine: true, boss: 'other' }], [true, { mine: false, boss: 'me' }]]);
+  assert.equal(await onPhone('api/disarm-all'), 200);  // its own STOP doesn't end it
+  assert.equal(await onPhone(), 200);
+  assert.equal(await take(laptop), 200);  // taken back
+  assert.deepEqual([await onPhone(), await atHome()], [403, 200]);
+  assert.equal(await take(phone), 200);
+  assert.equal(await take(phone, false), 200);  // given back
+  assert.deepEqual([await onPhone(), await atHome()], [403, 200]);
+  await take(phone);
+  assert.equal(await atHome('api/disarm-all'), 200);  // STOP at home ends it
+  assert.deepEqual([await onPhone(), await take(phone), await atHome()], [403, 409, 200]);
+  await arm(); await take(phone);
+  assert.equal((await call('/api/testing/stop', { ...laptop, body: {} })).status, 200);
+  assert.equal(await onPhone(), 403);
+  here.terminate();
+});
+test('it ends when the laptop is gone, on another Wi-Fi, or asleep, and when the robot was away for long', async () => {
+  const { phone, arm, onPhone, take } = await pair(), real = Date.now;
+  await arm();
+  assert.equal(await take(phone), 409);  // no page of the laptop is connected
+  const far = await sit(LAPTOP, AWAY);
+  await arm();
+  assert.equal(await take(phone), 409);
+  far.terminate();
+  let here = await sit();
+  await arm(); await take(phone);
+  assert.equal(await onPhone(), 200);
+  await new Promise((r) => setTimeout(r, 3300));  // it answers the pings
+  assert.equal(await onPhone(), 200);
+  const { socket, got } = await wheel(phone);
+  await until(() => got.find((m) => m.on));
+  here.terminate();
+  try {
+    Date.now = () => real() + 13000;
+    assert.equal(await onPhone(), 403);
+    for (let i = 0; i < 150 && !got.some((m) => m.off); i += 1) await new Promise((r) => setTimeout(r, 10));
+    assert.match(got.find((m) => m.off).why, /no longer connected/);  // driving by hand too
+  } finally { Date.now = real; socket.terminate(); }
+  here = await sit();
+  assert.equal(await onPhone(), 403);  // it has to be armed again there
+  await arm(); await take(phone);
+  const again = async (later) => {
+    robot.terminate();
+    for (let i = 0; i < 100 && (await call('/api/testing/state')).value.online; i += 1) await new Promise((r) => setTimeout(r, 10));
+    const wait = Date.now;
+    if (later) Date.now = () => wait() + 61000;
+    try { robot = await plug(); if (later) { here.terminate(); here = await sit(); } return await onPhone(); } finally { Date.now = wait; }
+  };
+  assert.equal(await again(false), 200);  // a short gap
+  assert.equal(await again(true), 403);
+  here.terminate();
+});
+test('driving by hand can be taken over, and only by the one who took over', async () => {
+  const { phone, laptop, arm, take } = await pair(), here = await sit();
+  await arm();
+  const one = await wheel(laptop);
+  await until(() => one.got.find((m) => m.on));
+  const early = await wheel(phone);
+  assert.match((await until(() => early.got[0])).why, /locked/);
+  await take(phone);
+  assert.match((await until(() => one.got.find((m) => m.off))).why, /took over/);
+  const two = await wheel(phone);
+  await until(() => two.got.find((m) => m.on));
+  const three = await wheel(laptop);
+  assert.match((await until(() => three.got[0])).why, /taken over/);
+  await take(laptop);
+  await until(() => two.got.find((m) => m.off));
+  here.terminate();
 });
 test('the page knows which map is being made, and which software the robot has', async () => {
   const id = '20261230T041756Z-f1de1d53', state = async () => (await call('/api/testing/state')).value;

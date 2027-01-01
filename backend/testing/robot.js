@@ -29,6 +29,44 @@ function supervise(page, on) {
 }
 /** Tells the robot which runs people don't want in the whole map of a place. */
 const sayLeftOut = () => environments.leftOut().then((ids) => tell({ left_out: ids })).catch((error) => console.error('[testing] environments:', error.message));
+
+// Taking over. Whoever arms Towbot on its Wi-Fi lets another device of theirs take over completely, from anywhere, as long as the page that
+// armed it stays connected from that Wi-Fi. That page holds a socket (/here) that is pinged: a tab in the background answers too, a laptop that sleeps doesn't.
+const HERE = 3000;             // between two pings
+const GONE = 12000;            // without an answer: that page isn't there any more
+const BACK = 60000;            // a robot that was away for longer may have been switched off and on
+const here = new Map();        // a page -> {ip, seen}
+let grant = null;              // {page, at}: where it was armed
+let boss = null;               // the page that took over. Nobody else may do anything but stop
+let missed = 0;                // since when the robot is gone
+
+const present = (page) => { const one = here.get(page); return Boolean(one) && one.seen > Date.now() - GONE && online() && access.sameNetwork(one.ip, robot.ip); };
+const granted = () => Boolean(grant) && grant.at > Date.now() - access.PAGE_HOURS * 3600000 && present(grant.page);
+const commander = () => (granted() ? boss : null);
+function release() {
+  grant = boss = null;
+  settle();
+}
+/** The robot was armed by this page, which is on its Wi-Fi. */
+function armed(page) {
+  if (!commander() && present(page)) { grant = { page, at: Date.now() }; boss = null; }
+}
+/** This page takes over, or gives it back. False when there is nothing to take over. */
+function take(page, on) {
+  if (!granted()) return false;
+  if (on) boss = page === grant.page ? null : page;  // where it was armed, that is taking it back
+  else if (boss === page) boss = null;
+  if (driver && (boss ? driver.page !== boss : on && driver.page !== page)) end(driver, 'Another device took over.');
+  settle();
+  return true;
+}
+/** Ends the driving of a browser that may drive only because it took over, when it no longer has. */
+function settle() {
+  if (driver?.borrowed && commander() !== driver.page) end(driver, 'The laptop that armed Towbot took control back, or is no longer connected.');
+}
+/** What a page needs to know about it: {mine: it was armed here, boss: 'me', 'other' or null}, or null. */
+const handover = (page) => (granted() ? { mine: grant.page === page, boss: boss && (boss === page ? 'me' : 'other') } : null);
+
 let mapping = null;            // the id of the map that the robot is making
 let version = null;            // {commit, at} of the robot's software, the last that was heard
 
@@ -40,11 +78,11 @@ const HEADERS = (origins) => ({
 });
 
 /** Passes a request on to the robot and its answer back. */
-function pass(req, res, path, origins) {
+function pass(req, res, path, origins, done) {
   if (!robot) return res.status(503).json({ error: 'Towbot is not connected to the website.' });
   const id = last = (last % 0xffffffff) + 1;
   const late = setTimeout(() => { finish(id); if (!res.headersSent) res.status(504).json({ error: 'No answer from Towbot.' }); }, PATIENCE);
-  waiting.set(id, { res, late, origins, forgets: req.method === 'POST' && FORGET.exec(path)?.[1] });
+  waiting.set(id, { res, late, origins, done, forgets: req.method === 'POST' && FORGET.exec(path)?.[1] });
   res.on('close', () => { if (waiting.has(id)) { finish(id); tell({ cancel: id }); } });
   tell({ id, path, accept: req.headers.accept, last: req.headers['last-event-id'], ...(req.method === 'POST' ? { body: req.body || {} } : {}) });
 }
@@ -57,6 +95,7 @@ function finish(id) {
 function lost(socket) {
   if (robot?.socket !== socket) return;
   robot = mapping = null;
+  missed = Date.now();
   watching.clear();
   console.log('[testing] the robot is gone');
   for (const [id, { res }] of [...waiting]) {
@@ -83,6 +122,7 @@ function hear(data, binary) {
       one.res.end();
     } else {
       clearTimeout(one.late);
+      if (message.status === 200) one.done?.();
       if (one.forgets && message.status === 200) memory.forget(one.forgets).catch((error) => console.error('[testing] memory:', error.message));
       one.res.writeHead(message.status, { ...HEADERS(one.origins), 'Content-Type': message.type });
       one.res.flushHeaders();
@@ -174,12 +214,15 @@ function drive(browser, req) {
     clearTimeout(slow);
     if (!access.read(message.page, 'page')) return refuse('Sign in again.');
     const unlocked = access.read(message.control, 'control');
-    if (!sameWifi(req) && !unlocked) return refuse('Control is locked. Join the Wi-Fi of the robot, or enter the control password.');
+    const page = access.PAGE.test(message.who) ? message.who : null, now = commander();
+    if (now && now !== page) return refuse('Another device has taken over Towbot. Take it back first.');
+    const borrowed = !sameWifi(req) && !unlocked && Boolean(now) && Boolean(access.read(message.control, 'remote'));
+    if (!sameWifi(req) && !unlocked && !borrowed) return refuse('Control is locked. Join the Wi-Fi of the robot, or enter the control password.');
     if (!robot) return refuse('Towbot is not connected to the website.');
     if (driver) return refuse('Somebody else is driving.');
     begun = true;
-    driver = browser;
-    if (!sameWifi(req)) {
+    driver = Object.assign(browser, { page, borrowed });
+    if (!sameWifi(req) && !borrowed) {
       const over = setTimeout(() => end(browser, 'Control is locked again. Enter the control password.'), unlocked.until - Date.now());
       browser.on('close', () => clearTimeout(over));
     }
@@ -188,7 +231,30 @@ function drive(browser, req) {
   });
 }
 
-/** Adds the two WebSocket addresses to the web server. */
+/** The page of somebody on the robot's Wi-Fi, for as long as it is open. */
+function stay(browser, req) {
+  let page = null, answered = true;
+  const seen = () => { answered = true; if (page) here.set(page, { ip: access.address(req), seen: Date.now() }); };
+  const slow = setTimeout(() => browser.close(), 5000);
+  const beat = setInterval(() => {
+    if (!answered) return browser.terminate();
+    answered = false;
+    browser.ping();
+  }, HERE);
+  browser.on('error', () => {});
+  browser.on('pong', seen);
+  browser.on('close', () => { clearTimeout(slow); clearInterval(beat); });
+  browser.on('message', (data) => {
+    let message;
+    try { message = JSON.parse(data); } catch { return browser.close(); }
+    if (page || !access.read(message.page, 'page') || !access.PAGE.test(message.who)) return browser.close();
+    clearTimeout(slow);
+    page = message.who;
+    seen();
+  });
+}
+
+/** Adds the three WebSocket addresses to the web server. */
 function attach(server, origins) {
   const sockets = new WebSocketServer({ noServer: true, maxPayload: 8 << 20 });
   const browsers = new WebSocketServer({ noServer: true, maxPayload: 4096 });
@@ -201,6 +267,7 @@ function attach(server, origins) {
       sockets.handleUpgrade(req, socket, head, (one) => {
         const before = robot;
         if (before) { lost(before.socket); before.socket.terminate(); }
+        if (Date.now() - missed > BACK) release();
         robot = { socket: one, ip: access.address(req), since: Date.now() };
         console.log('[testing] the robot is connected');
         alive.add(one);
@@ -211,9 +278,9 @@ function attach(server, origins) {
           try { hear(data, binary); } catch (error) { console.error('[testing] robot message:', error.message); }
         });
       });
-    } else if (req.url === '/drive') {
+    } else if (req.url === '/drive' || req.url === '/here') {
       if (!origins.has(req.headers.origin)) return no('403 Forbidden');
-      browsers.handleUpgrade(req, socket, head, (one) => drive(one, req));
+      browsers.handleUpgrade(req, socket, head, (one) => (req.url === '/here' ? stay : drive)(one, req));
     } else no('404 Not Found');
   });
   const beat = setInterval(() => {
@@ -223,6 +290,10 @@ function attach(server, origins) {
     robot.socket.ping();
   }, PING);
   beat.unref();
+  setInterval(() => {
+    for (const [page, { seen }] of here) if (seen < Date.now() - GONE) here.delete(page);
+    if (grant && online() && !granted()) release(); else settle();
+  }, 1000).unref();
 }
 
-module.exports = { attach, sayLeftOut, pass, halt, online, sameWifi, since: () => robot?.since ?? null, supervise, supervised, mapping: () => mapping, version: () => version, driving: () => Boolean(driver) };
+module.exports = { attach, sayLeftOut, pass, halt, online, sameWifi, since: () => robot?.since ?? null, supervise, supervised, armed, release, take, commander, handover, mapping: () => mapping, version: () => version, driving: () => Boolean(driver) };

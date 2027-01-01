@@ -8,6 +8,7 @@ const net = require('net');
 const fingerprint = require('./robot-key.json');
 
 const PAGE_HOURS = 12;
+const PAGE = /^[\w-]{8,60}$/;  // the name that an open page gave itself. Only that page and this server know it
 const CONTROL_MINUTES = 60;
 // The owner wants a short page password for now (2026-12-27). It only shows things; the one that moves the robot stays long.
 // Anybody who can read this code knows it. To change it, set ADMIN_PASSWORD on the server; that needs no new code.
@@ -114,4 +115,4 @@ function robotKey(req) {
   return print.length === 32 && crypto.timingSafeEqual(digest(given), print);
 }
 
-module.exports = { PAGE_HOURS, CONTROL_MINUTES, sign, read, address, sameNetwork, admit, canUnlock, requirePage, robotKey, forget: () => wrong.clear() };
+module.exports = { PAGE, PAGE_HOURS, CONTROL_MINUTES, sign, read, address, sameNetwork, admit, canUnlock, requirePage, robotKey, forget: () => wrong.clear() };

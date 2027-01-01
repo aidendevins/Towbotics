@@ -14,11 +14,22 @@ const api = express.Router();
 api.use(access.requirePage);
 const unlocked = (req) => access.read(req.headers['x-control'], 'control');
 const invited = (req) => access.read(req.headers['x-control'], 'remote');  // may use the chat from elsewhere while somebody supervises
+const who = (req) => (access.PAGE.test(req.headers['x-page'] || '') ? req.headers['x-page'] : null);
+/** Why this visitor may not do that, or null. `may` is {page, control, invited}: what the visitor has unlocked. `chat`: it is for the chat. */
+function refusal(req, may, chat) {
+  const boss = robot.commander();
+  if (boss && boss !== may.page) return 'Another device has taken over Towbot. Only STOP works here, until you take it back at the top of this page.';
+  if (robot.sameWifi(req) || may.control || (boss && may.invited) || (chat && may.invited && robot.supervised())) return null;
+  return chat && may.invited ? 'Nobody is supervising Towbot now. Arm it on a laptop on its Wi-Fi and take over here, or ask somebody beside it to press “I’m supervising”.' : LOCKED;
+}
+/** STOP or Disarm beside the robot also ends that another device may take over. The one that has taken over can stop and go on. */
+const stopped = (req, page) => robot.sameWifi(req) && !(page && robot.commander() === page) && robot.release();
+const ARM = /^\/api\/chats\/[\w-]+\/arm$/;
 const CHAT = /^\/api\/chats(\/[\w-]+\/[\w-]+)?$/;
 
 api.get('/state', (req, res) => {
-  const wifi = robot.sameWifi(req), control = unlocked(req);
-  res.json({ online: robot.online(), since: robot.since(), driving: robot.driving(), wifi, control: wifi || Boolean(control), until: (control || invited(req))?.until ?? null, unlockable: access.canUnlock(),
+  const wifi = robot.sameWifi(req), control = unlocked(req), page = who(req);
+  res.json({ online: robot.online(), since: robot.since(), driving: robot.driving(), wifi, control: !refusal(req, { page, control, invited: invited(req) }, false), handover: robot.handover(page), until: (control || invited(req))?.until ?? null, unlockable: access.canUnlock(),
     supervised: robot.supervised(), invited: Boolean(invited(req)), invitable: access.canUnlock('REMOTE_PASSWORD'), mapping: robot.mapping(), version: robot.version() });
 });
 api.post('/unlock', (req, res) => {
@@ -28,24 +39,34 @@ api.post('/unlock', (req, res) => {
 });
 // "I'm supervising", which the page repeats every few seconds.
 api.post('/supervise', (req, res) => {
-  if (typeof req.body?.page !== 'string' || !/^[\w-]{8,60}$/.test(req.body.page)) return res.status(400).json({ error: 'Which page?' });
+  if (typeof req.body?.page !== 'string' || !access.PAGE.test(req.body.page)) return res.status(400).json({ error: 'Which page?' });
   if (req.body.on === true && !robot.sameWifi(req)) return res.status(403).json({ error: 'Only somebody on Towbot’s Wi-Fi can supervise it.' });
   robot.supervise(req.body.page, req.body.on === true);
   res.json({ supervised: robot.supervised() });
 });
+// "Take over" on another device than the one that armed Towbot, "Take it back" on that one, "Give it back" on the other.
+api.post('/take', (req, res) => {
+  const page = who(req);
+  if (!page) return res.status(400).json({ error: 'Which page?' });
+  if (!robot.sameWifi(req) && !unlocked(req) && !invited(req)) return res.status(403).json({ error: LOCKED });
+  if (!robot.take(page, req.body?.on === true)) return res.status(409).json({ error: 'The laptop that armed Towbot is no longer connected. Arm it there again.' });
+  res.json({ handover: robot.handover(page) });
+});
 // The address of the robot's pages for this visitor. A frame can't send headers, so the permission is part of the address.
 api.post('/frame', (req, res) => {
-  res.json({ path: `/robot/${access.sign({ kind: 'frame', control: unlocked(req)?.until ?? 0, invited: invited(req)?.until ?? 0 }, access.PAGE_HOURS * 60)}/` });
+  res.json({ path: `/robot/${access.sign({ kind: 'frame', page: who(req), control: unlocked(req)?.until ?? 0, invited: invited(req)?.until ?? 0 }, access.PAGE_HOURS * 60)}/` });
 });
 // STOP of the Manual control tab: ends the driving, disarms every chat. Needs no permission to control.
 api.post('/stop', (req, res) => {
   robot.halt();
+  stopped(req, who(req));
   robot.pass({ method: 'POST', headers: {}, body: {} }, res, '/api/disarm-all', []);
 });
 // "Forget this" beside a lesson. It takes the way of the robot's own pages, with the same permission.
 api.post('/lessons/:id/forget', (req, res) => {
   if (!memory.LESSON.test(req.params.id)) return res.status(404).json({ error: 'No such lesson' });
-  if (robot.online() && !robot.sameWifi(req) && !unlocked(req)) return res.status(403).json({ error: LOCKED });
+  const why = robot.online() && refusal(req, { page: who(req), control: unlocked(req), invited: invited(req) }, false);
+  if (why) return res.status(403).json({ error: why });
   robot.pass({ method: 'POST', headers: {}, body: {} }, res, `/api/lessons/${req.params.id}/forget`, []);
 });
 api.get('/logs', async (req, res, next) => { try { res.json({ logs: await logs.list() }); } catch (error) { next(error); } });
@@ -91,9 +112,11 @@ function frame(origins) {
     if (!pass) return res.status(401).json({ error: 'Signed out. Reload the page and sign in again.' });
     if (req.method === 'POST') {
       if (!req.is('application/json')) return res.status(415).json({ error: 'JSON only' });
-      const chats = pass.invited > Date.now() && CHAT.test(req.path);
-      if (!ALWAYS.test(req.path) && !saysStop(req) && !robot.sameWifi(req) && !(pass.control > Date.now()) && !(chats && robot.supervised())) {
-        return res.status(403).json({ error: chats ? 'Nobody is supervising Towbot now. Ask somebody beside it to press “I’m supervising”.' : LOCKED });
+      if (ALWAYS.test(req.path)) stopped(req, pass.page);
+      else if (!saysStop(req)) {
+        const why = refusal(req, { page: pass.page, control: pass.control > Date.now(), invited: pass.invited > Date.now() }, CHAT.test(req.path));
+        if (why) return res.status(403).json({ error: why });
+        if (pass.page && ARM.test(req.path) && robot.sameWifi(req)) return robot.pass(req, res, req.url, origins, () => robot.armed(pass.page));
       }
     } else if (req.method !== 'GET') return res.status(405).json({ error: 'Not allowed' });
     robot.pass(req, res, req.url, origins);

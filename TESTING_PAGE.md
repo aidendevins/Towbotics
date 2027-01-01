@@ -7,12 +7,19 @@ Live view and chat, manual control, logs, and what Towbot knows how to do. `/adm
 | See everything, read the logs, press STOP | page password | page password |
 | Chat and arm | page password | page password and remote password, while somebody supervises; or control password |
 | Drive by hand, make Towbot forget a lesson | page password | page password and control password |
+| Take over: all of it, and the other devices can only press STOP | page password, once Towbot was armed on another device | page password and remote password, once Towbot was armed on its Wi-Fi |
 
 "On Towbot's Wi-Fi" means that the visitor and the robot reach the internet from the same public address.
 Manual control has **no collision guard**.
 
 "Somebody supervises" means that a page on Towbot's Wi-Fi is open in front and its user has pressed "I'm supervising" under Live. The page repeats that
 every 7 seconds. 25 seconds without it, and the chat is locked elsewhere. A task that Towbot has begun goes on then; STOP works from everywhere.
+
+**Taking over.** When somebody arms Towbot in the chat on this page on its Wi-Fi, another device of theirs can press "Take over", from anywhere. It then may do
+everything, arming again and driving by hand too, and nobody else may do anything but STOP. It lasts while the page that armed Towbot stays connected from
+that Wi-Fi: in a background tab is fine, a closed page or a sleeping laptop ends it after about 12 seconds. So do STOP, Disarm and "Take it back" there,
+12 hours, and a robot that was away for more than a minute. Then it has to be armed there again. A task that Towbot has begun goes on; driving by hand ends.
+Arming on the robot's own address (port 8770) doesn't count, because this server doesn't see it. See `grant` and `boss` in `backend/testing/robot.js`.
 
 ## Passwords
 
