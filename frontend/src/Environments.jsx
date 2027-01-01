@@ -539,8 +539,8 @@ export default function Environments({ list, mapping, rooms, forget, roomsProble
                 </div>
               </div>
               {!scanned && <p className={`px-4 sm:px-5 py-2 border-b ${LINE} text-xs ${SOFT}`}>{without.full}{coming ? '.' : ' to get a detailed model of this place.'}</p>}
-              {place.runs.length > (place.whole ? 0 : 1) && <Runs key={one.place} place={place} one={one} live={live} choose={setId} onChange={onChange} />}
-              {asks && <Name key={one.place} one={one} names={[...new Set(list.map((e) => e.name).filter(Boolean))]} onChange={onChange} onDone={() => { setNaming(null); setLater((ids) => [...ids, one.place]); }} />}
+              {place.runs.length > (place.whole ? 0 : 1) && <Runs key={`runs ${one.place}`} place={place} one={one} live={live} choose={setId} onChange={onChange} />}
+              {asks && <Name key={`name ${one.place}`} one={one} names={[...new Set(list.map((e) => e.name).filter(Boolean))]} onChange={onChange} onDone={() => { setNaming(null); setLater((ids) => [...ids, one.place]); }} />}
               {now === 'clean' ? <Clean one={one} known={rooms} unknown={roomsProblem && `The rooms could not be loaded. ${roomsProblem}`} forget={forget} onChange={onChange} /> : now === 'flat' ? <Flat one={one} /> : <Solid one={one} view={now} />}
               <Chats one={place} />
             </section>
