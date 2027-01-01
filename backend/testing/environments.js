@@ -11,7 +11,8 @@ const { pool } = require('../db');
 const { ROOM } = require('./memory');
 
 const ID = /^\d{8}T\d{6}Z-[0-9a-f]{8}$/, STATE = /^[0-9a-f]{16}$/;
-const MOST = 60, MAP = 1 << 20, SCAN = 2 << 20, FULL = 5 << 20, OPENED = 60 << 20;  // environments, and bytes of each. OPENED: of a full scan, unpacked
+const MOST = 60, MAP = 1 << 20, SCAN = 2 << 20, FULL = 24 << 20, OPENED = 120 << 20;  // environments, and bytes of each. OPENED: of a full scan, unpacked
+const PAGES = 8;  // of photos on a full scan
 const NAME = 60, LABEL = 40, THINGS = 200, ROOMS = 60, SPOTS = 60;  // characters; objects and rooms of one environment, and spots of a room
 const kept = new Map();  // id -> {about, map, scan, full, full_n, number, edits}, when there is no database
 const stored = () => Boolean(process.env.DATABASE_URL);
@@ -109,12 +110,44 @@ async function save(sent, mapText, scanText) {
   return here && about.full && about.full.n !== here.full_n ? about.id : null;
 }
 
+/** Whether a full 3D scan is complete, with photos on it ('TBS2') or without. See pack() in services/full_scan.py of the towbot repository. */
+async function whole(file) {
+  const photos = file.length > 12 && file.toString('latin1', 0, 4) === 'TBS2', many = photos ? file.readUInt32LE(8) : 0;
+  let shape = file;
+  if (photos) {
+    const begin = 12 + 4 * many, end = begin + file.readUInt32LE(4);
+    if (many > PAGES || end > file.length) return false;
+    let at = end;
+    for (let k = 0; k < many; k++) {
+      if (at + 2 > file.length || file.readUInt16BE(at) !== 0xffd8) return false;  // JPEG
+      at += file.readUInt32LE(12 + 4 * k);
+    }
+    if (at !== file.length) return false;
+    shape = file.subarray(begin, end);
+  }
+  const open = await promisify(zlib.inflate)(shape, { maxOutputLength: OPENED }).catch(() => null);
+  if (!open || open.length < 16 || open.toString('latin1', 0, 4) !== (photos ? 'TBG2' : 'TBS1')) return false;
+  const corners = open.readUInt32LE(4);
+  return open.length === 16 + 9 * corners + 16 * open.readUInt32LE(8) + (photos ? 4 * (many + 1) + 4 * corners : 0);
+}
+
+let coming = null;
+/** A full scan comes in pieces, one after the other. Returns the file with the last of them, else null. */
+function piece({ full, n, part, of, file }) {
+  const data = Number.isInteger(part) && Number.isInteger(of) && part >= 0 && part < of && bytes(file, FULL);
+  if (part === 0) coming = { full, n, of, parts: [], size: 0 };
+  if (!data || !coming || coming.full !== full || coming.n !== n || coming.of !== of || coming.parts.length !== part || (coming.size += data.length) > FULL) { coming = null; return null; }
+  coming.parts.push(data);
+  if (part + 1 < of) return null;
+  const all = Buffer.concat(coming.parts);
+  coming = null;
+  return all;
+}
+
 /** The full 3D scan of a map: a file that the page unpacks, see surface() in frontend/src/space.js. It comes by itself, because it is big. */
 async function saveFull(id, n, text) {
-  const file = known(id) && /^[0-9a-f]{8}$/.test(String(n)) && bytes(text, FULL);
-  if (!file || file.length > FULL) return;
-  const open = await promisify(zlib.inflate)(file, { maxOutputLength: OPENED }).catch(() => null);
-  if (!open || open.length < 16 || open.toString('latin1', 0, 4) !== 'TBS1' || open.length !== 16 + 9 * open.readUInt32LE(4) + 16 * open.readUInt32LE(8)) return;
+  const file = known(id) && /^[0-9a-f]{8}$/.test(String(n)) && (Buffer.isBuffer(text) ? text : bytes(text, FULL));
+  if (!file || file.length > FULL || !(await whole(file))) return;
   if (!stored()) { if (kept.has(id)) Object.assign(kept.get(id), { full: file, full_n: n }); return; }
   await table();
   await pool.query('UPDATE testing_environments SET "full" = $2, full_n = $3 WHERE id = $1', [id, file, n]);
@@ -220,4 +253,4 @@ async function file(id, what) {
   return (await pool.query(`SELECT "${what}" AS file FROM testing_environments WHERE id = $1`, [id])).rows[0]?.file ?? null;
 }
 
-module.exports = { known, clean, run, missing, save, saveFull, list, file, rename, change, leave, leftOut, kept };
+module.exports = { known, clean, run, missing, save, saveFull, piece, list, file, rename, change, leave, leftOut, kept };

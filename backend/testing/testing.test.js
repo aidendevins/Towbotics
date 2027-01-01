@@ -492,6 +492,17 @@ test('a full 3D scan comes by itself, is offered once it is here, and is asked f
   await here.saveFull(id, scan.n, file.toString('base64'));
   assert.deepEqual([(await one()).full, (await one()).coming, await here.missing({ [id]: n })], [scan, false, []]);
   assert.deepEqual(await here.file(id, 'full'), file);
+  const shape = Buffer.alloc(16 + 9 + 4 * 2 + 4); shape.write('TBG2'); shape.writeUInt32LE(1, 4);  // one with a page of photos
+  const packed = zlib.deflateSync(shape), jpeg = Buffer.from('ffd8ffd9', 'hex'), head = Buffer.alloc(16); head.write('TBS2'); head.writeUInt32LE(packed.length, 4); head.writeUInt32LE(1, 8); head.writeUInt32LE(4, 12);
+  const photos = Buffer.concat([head, packed, jpeg]);
+  for (const bad of [photos.subarray(0, -1), Buffer.concat([head, packed, Buffer.alloc(4)]), head]) await here.saveFull(id, scan.n, bad);
+  assert.deepEqual(await here.file(id, 'full'), file);
+  await here.saveFull(id, scan.n, photos);
+  assert.deepEqual(await here.file(id, 'full'), photos);
+  const part = (k, more) => here.piece({ full: id, n: scan.n, part: k, of: 3, file: photos.subarray(k * 20, k === 2 ? undefined : k * 20 + 20).toString('base64'), ...more });
+  assert.deepEqual([part(0), part(1), part(2)], [null, null, photos]);
+  assert.deepEqual([part(0), part(2), part(1), part(2)], [null, null, null, null]);  // one is missing
+  assert.deepEqual([part(0), part(1, { n: 'abcdef02' }), part(2)], [null, null, null]);
   assert.equal(await here.save({ ...about, n: '4'.repeat(16) }, png, null), null);  // the map has grown, the scan is the same
   assert.deepEqual((await one()).full, scan);
   assert.equal(await here.save({ ...about, full: { ...scan, n: 'abcdef02' } }, png, null), id);  // a newer scan

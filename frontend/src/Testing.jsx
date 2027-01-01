@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { API_URL, Login, auth, pageToken, sendPassword, signOut, signedIn } from './Login';
-import Environments, { forgetEnvironments, lasting } from './Environments';
+import Environments, { forgetEnvironments, lasting, modelName } from './Environments';
 import Lessons, { without } from './Lessons';
 import { cost, money, worthNote } from './prices';
 import './index.css';
@@ -382,6 +382,7 @@ function Overview({ state, mapping, logs, problem, go, show }) {
               <thead className={`text-xs ${SOFT}`}>
                 <tr className={`border-b ${LINE}`}>
                   <th className="font-medium px-4 sm:px-5 py-3">Chat</th>
+                  <th className="font-medium px-3 py-3 hidden md:table-cell">Model</th>
                   <th className="font-medium px-3 py-3 text-right hidden md:table-cell">Chat time</th>
                   <th className="font-medium px-3 py-3 text-right hidden md:table-cell">Claude usage</th>
                   <th className="font-medium px-3 py-3 text-right hidden md:table-cell">Requests</th>
@@ -396,7 +397,11 @@ function Overview({ state, mapping, logs, problem, go, show }) {
                     <td className="px-4 sm:px-5 py-3">
                       <button type="button" onClick={() => show(log.name)} className={`text-left font-medium hover:text-blue-600 dark:hover:text-blue-400 ${FOCUS}`}>{nameOf(log.name)}</button>
                       <span className={`block ${SOFT}`}>{dayOf(log.name)}</span>
-                      {log.run && <span className={`block md:hidden ${SOFT}`}>{lasting(log.run.ended - log.run.began)}, {money(worth(log.run))}</span>}
+                      {log.run && <span className={`block md:hidden ${SOFT}`}>{modelsOf(log.run).slice(0, 1).map((name) => `${name}, `)}{lasting(log.run.ended - log.run.began)}, {money(worth(log.run))}</span>}
+                    </td>
+                    <td className="px-3 py-3 whitespace-nowrap hidden md:table-cell">
+                      {modelsOf(log.run)[0] || '–'}
+                      {modelsOf(log.run).length > 1 && <span className={`block ${SOFT}`}>also {modelsOf(log.run).slice(1).join(', ')}</span>}
                     </td>
                     <td className="px-3 py-3 text-right whitespace-nowrap hidden md:table-cell">
                       {log.run ? lasting(log.run.ended - log.run.began) : '–'}
@@ -431,6 +436,9 @@ function Overview({ state, mapping, logs, problem, go, show }) {
     </div>
   );
 }
+
+/** The models of a chat by their names, the one that did the most first: after it come Towbot's helpers, and before 2027 a model could change within a chat. */
+const modelsOf = (run) => (cost(run)?.rows || []).sort((a, b) => b.tokens - a.tokens).map((row) => modelName(row.model));
 
 const KEYS = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' };
 
@@ -616,7 +624,7 @@ function Logs({ logs, problem, open, show, close }) {
             <button key={log.name} type="button" onClick={() => show(log.name)} aria-current={open?.name === log.name || undefined}
               className={`block w-full text-left px-4 py-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-600 ${open?.name === log.name ? 'bg-blue-50 dark:bg-blue-500/15' : 'hover:bg-slate-50 dark:hover:bg-slate-800'}`}>
               <span className="block font-medium">{nameOf(log.name)}</span>
-              <span className={`block mt-0.5 ${SOFT}`}>{dayOf(log.name)}</span>
+              <span className={`block mt-0.5 ${SOFT}`}>{[dayOf(log.name), modelsOf(log.run)[0]].filter(Boolean).join(', ')}</span>
             </button>
           ))}
         </div>

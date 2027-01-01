@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { API_URL, auth } from './Login';
 import Lessons from './Lessons';
 import { cost, money, worthNote } from './prices';
-import { Space, cloud, divide, eye, floorAt, free, ground, model, pieces, robot, seenAt, standing, surface, thingAt, tidy, unnamed } from './space';
+import { Space, cloud, divide, eye, floorAt, free, ground, model, pieces, relief, robot, seenAt, shaped, standing, surface, thingAt, tidy, unnamed } from './space';
 
 const LINE = 'border-slate-200 dark:border-slate-800';
 const CARD = `rounded-xl border ${LINE} bg-white dark:bg-slate-900 shadow-sm`;
@@ -28,7 +28,7 @@ export const forgetEnvironments = () => files.clear();
 function get(one, what) {
   const key = `${one.id}/${what}?n=${one.n}`;
   if (!files.has(key)) {
-    const file = fetch(`${API_URL}/testing/environments/${key}`, { headers: auth(), signal: AbortSignal.timeout(60000) })
+    const file = fetch(`${API_URL}/testing/environments/${key}`, { headers: auth(), signal: AbortSignal.timeout(what === 'full' ? 240000 : 60000) })
       .then((reply) => { if (!reply.ok) throw new Error('This map can’t be loaded.'); return what === 'map' ? reply.blob().then(createImageBitmap) : reply.arrayBuffer().then(what === 'full' ? surface : cloud); });
     files.set(key, file);
     file.catch(() => files.delete(key));
@@ -150,7 +150,7 @@ function Solid({ one, view }) {
   );
 }
 
-const modelName = (id) => id.replace(/^claude-/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2').replace(/^./, (c) => c.toUpperCase());
+export const modelName = (id) => id.replace(/^claude-/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2').replace(/^./, (c) => c.toUpperCase());
 /** Seconds as people say them: 45 sec, 12 min, 1 h 5 min. */
 export function lasting(seconds) {
   if (seconds < 60) return `${Math.round(seconds)} sec`;
@@ -333,6 +333,15 @@ function Clean({ one, known, unknown, forget, onChange }) {
   const chosen = draft?.of === one.id ? draft : null, all = useMemo(() => objects(one), [one]);
   const named = [...all.filter((t) => !t.gone && t.id !== chosen?.id), ...(chosen?.at && (chosen.id || !chosen.block) ? [chosen] : [])];
   const blocks = found ? free(found.blocks, all) : [], hidden = all.filter((t) => t.gone).length;
+  // The quick 3D scan says how high things are and what colour they have
+  const { file: points } = useFile(one, 'scan', one.points > 0), depth = useMemo(() => points && relief(points), [points]), shapes = useRef({});
+  const shapeOf = (t) => {
+    if (!depth || !t.size.every((v) => v > 0)) return null;
+    if (shapes.current.of !== depth) shapes.current = { of: depth, kept: new Map() };
+    const key = JSON.stringify([t.at, t.size]), { kept } = shapes.current;
+    if (!kept.has(key)) kept.set(key, shaped(t, depth));
+    return kept.get(key);
+  };
   const pick = (value) => { setDraft(value && { ...value, of: one.id }); setTrouble(''); };
   const rooms = useMemo(() => roomsOf(one, known), [one, known]), where = JSON.stringify(rooms.filter((r) => r.spots.length).map((r) => [r.key, r.spots]));
   const parts = useMemo(() => divide(found || {}, JSON.parse(where).map(([id, spots]) => ({ id, spots }))), [found, where]);  // both lists are read again and again, and seldom change
@@ -387,7 +396,7 @@ function Clean({ one, known, unknown, forget, onChange }) {
     space.current.put('floor', out.length > 0 && out);
   }, [parts, areas, colours]);
   useEffect(() => {
-    const solids = [...named.flatMap((t) => model(t, t === chosen)), ...blocks.flatMap((b) => unnamed(b, chosen?.block === b))];
+    const solids = [...named.flatMap((t) => model(t, t === chosen, shapeOf(t))), ...blocks.flatMap((b) => unnamed(b, chosen?.block === b, shapeOf(b)))];
     space.current.put('things', solids.length > 0 && solids);
     label();
   });
@@ -399,7 +408,7 @@ function Clean({ one, known, unknown, forget, onChange }) {
   };
   const { id, at, size } = chosen || {};
   const words = !works ? 'This browser can’t draw in 3D (WebGL is off or missing).' : problem
-    || `${signs.length > 1 ? 'Where two rooms are open to each other, the border is a guess. ' : ''}${blocks.length ? `Grey blocks are things Towbot saw but can’t name. Tap one to name it. ` : ''}Drag to turn, scroll or pinch to zoom, Shift and drag (or two fingers) to move.`;
+    || `${signs.length > 1 ? 'Where two rooms are open to each other, the border is a guess. ' : ''}${blocks.length ? `${depth ? 'Blocks without a name' : 'Grey blocks'} are things Towbot saw but can’t name. Tap one to name it. ` : ''}Drag to turn, scroll or pinch to zoom, Shift and drag (or two fingers) to move.`;
   return (
     <div className="grid lg:grid-cols-[minmax(0,1fr)_20rem]">
      <div className="min-w-0">

@@ -8,7 +8,7 @@ const memory = require('./memory');
 
 const PING = 10000;
 const PATIENCE = 25000;        // for the first word of an answer
-const BACKLOG = 8 << 20;       // bytes waiting for a slow visitor
+const BACKLOG = 32 << 20;      // bytes waiting for a slow visitor
 let robot = null;              // {socket, ip, since}
 let driver = null;             // the browser that drives by hand
 let last = 0;
@@ -163,7 +163,8 @@ function hear(data, binary) {
       if (want) tell({ want_full: [want] });
     }, true);
   } else if (message.full) {
-    remember(`full 3D scan ${message.full}`, () => environments.saveFull(message.full, message.n, message.file), true);
+    const file = message.of === undefined ? message.file : environments.piece(message);
+    if (file) remember(`full 3D scan ${message.full}`, () => environments.saveFull(message.full, message.n, file), true);
   } else if (message.film) {
     remember(message.film, () => memory.saveFilm(message.film, message.gif), true);  // the next list asks for it again
   }

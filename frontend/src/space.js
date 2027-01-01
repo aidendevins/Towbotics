@@ -246,8 +246,73 @@ export function divide({ grid }, rooms) {
   return { areas, rest: strips(Uint8Array.from(floor, (v, at) => (v && idOf(at) === null ? 1 : 0)), grid), at: (place) => { const here = cellOf(place); return here < 0 ? null : idOf(here); } };
 }
 
-/** A block that nobody has named yet. */
-export const unnamed = ({ at, size }, chosen = false) => box([], [at[0], at[1], 0], [size[0], size[1], 0.45], at[2], chosen ? [0.95, 0.68, 0.2] : [0.45, 0.5, 0.58]);
+const TILE = 0.16, TILES = 24;    // metres of one step of a block, and how many at most along each side
+const STEP = 0.08;                // metres between two heights of a block
+const LOWEST = 0.12, HIGHEST = 1.9;  // metres up: between these, points of the scan belong to what stands there
+const ENOUGH = 3;                 // points that say how high one step is
+const middle = (values) => values.sort((p, q) => p - q)[values.length >> 1];
+const glow = (c) => c.map((v, i) => Math.min(1, v * 0.55 + [0.55, 0.4, 0.05][i]));
+
+/** The scan sorted by place, so that shaped() finds what stands somewhere. points: as from cloud() or surface() without photos */
+export function relief({ count, places, colours }) {
+  const cells = new Map();
+  for (let i = 0; i < count; i++) {
+    const z = places[3 * i + 2];
+    if (z < LOWEST || z > HIGHEST) continue;
+    const key = `${Math.floor(places[3 * i] * 2)}:${Math.floor(places[3 * i + 1] * 2)}`;
+    if (!cells.has(key)) cells.set(key, []);
+    cells.get(key).push(i);
+  }
+  return { cells, places, colours };
+}
+
+/**
+ * How high a thing is, by the scan, and its colour, both made simple: {rows, columns, ups: metres for each step of it, up: of all, colour}, or null if
+ * the scan shows too little there. The camera is low, so it sees the sides and not the top: what it didn't see is as high as what is beside it.
+ */
+export function shaped({ at: [x, y, yaw], size: [ahead, left] }, { cells, places, colours }) {
+  const rows = Math.max(1, Math.min(TILES, Math.round(ahead / TILE))), columns = Math.max(1, Math.min(TILES, Math.round(left / TILE)));
+  const cos = Math.cos(yaw), sin = Math.sin(yaw), far = Math.hypot(ahead, left) / 2 + 0.1, tiles = Array.from({ length: rows * columns }, () => []), tints = [[], [], []];
+  for (let i = Math.floor((x - far) * 2); i <= Math.floor((x + far) * 2); i++) {
+    for (let j = Math.floor((y - far) * 2); j <= Math.floor((y + far) * 2); j++) {
+      for (const n of cells.get(`${i}:${j}`) || []) {
+        const dx = places[3 * n] - x, dy = places[3 * n + 1] - y, a = (dx * cos + dy * sin) / ahead + 0.5, l = (dy * cos - dx * sin) / left + 0.5;
+        if (a < -0.06 / ahead || a > 1 + 0.06 / ahead || l < -0.06 / left || l > 1 + 0.06 / left) continue;  // its sides may lie a little outside
+        tiles[Math.min(rows - 1, Math.max(0, Math.floor(a * rows))) * columns + Math.min(columns - 1, Math.max(0, Math.floor(l * columns)))].push(places[3 * n + 2]);
+        for (const c of [0, 1, 2]) tints[c].push(colours[3 * n + c] / 255);
+      }
+    }
+  }
+  let ups = tiles.map((all) => (all.length < ENOUGH ? 0 : all.sort((p, q) => p - q)[Math.floor(all.length * 0.92)]));
+  const known = ups.filter(Boolean);
+  if (known.length < Math.min(3, ups.length)) return null;
+  const round = (at, what) => { const out = [], i = Math.floor(at / columns), j = at % columns; for (let a = Math.max(0, i - 1); a <= Math.min(rows - 1, i + 1); a++) for (let b = Math.max(0, j - 1); b <= Math.min(columns - 1, j + 1); b++) if (what[a * columns + b]) out.push(what[a * columns + b]); return out; };
+  for (let k = 0; k < TILES && ups.some((v) => !v); k++) { const before = ups; ups = before.map((v, at) => { if (v) return v; const near = round(at, before); return near.length ? middle(near) : 0; }); }
+  for (let k = 0; k < 2; k++) { const before = ups; ups = before.map((_, at) => middle(round(at, before))); }  // no single spikes
+  const mean = tints.map(middle), grey = (mean[0] + mean[1] + mean[2]) / 3;
+  return { rows, columns, ups: ups.map((v) => Math.max(1, Math.round(v / STEP)) * STEP), up: known.sort((p, q) => p - q)[Math.floor(known.length * 0.8)],
+    colour: mean.map((v) => Math.min(0.82, 0.2 + 0.75 * (grey + (v - grey) * 1.15))) };
+}
+
+/** A block that nobody has named yet. shape: see shaped(). Without one it has the same height everywhere. */
+export function unnamed({ at, size }, chosen = false, shape = null) {
+  const tint = (c) => (chosen ? [0.95, 0.68, 0.2] : c);
+  if (!shape) return box([], [at[0], at[1], 0], [size[0], size[1], 0.45], at[2], tint([0.45, 0.5, 0.58]));
+  const { rows, columns, ups, colour } = shape, cos = Math.cos(at[2]), sin = Math.sin(at[2]), a = size[0] / rows, l = size[1] / columns, out = [], done = new Uint8Array(ups.length);
+  for (let i = 0; i < rows; i++) {
+    for (let j = 0; j < columns; j++) {  // steps of one height are one box
+      const up = ups[i * columns + j], same = (p, q) => !done[p * columns + q] && Math.abs(ups[p * columns + q] - up) < 0.01;
+      if (!same(i, j)) continue;
+      let to = j + 1, last = i + 1;
+      while (to < columns && same(i, to)) to++;
+      while (last < rows && Array.from({ length: to - j }, (_, k) => k + j).every((q) => same(last, q))) last++;
+      for (let p = i; p < last; p++) done.fill(1, p * columns + j, p * columns + to);
+      const da = ((i + last) / 2 - rows / 2) * a, dl = ((j + to) / 2 - columns / 2) * l;
+      box(out, [at[0] + cos * da - sin * dl, at[1] + sin * da + cos * dl, 0], [(last - i) * a, (to - j) * l, up], at[2], tint(colour.map((v) => v * 0.86)), tint(colour));
+    }
+  }
+  return out;
+}
 
 /** Those blocks where no thing is known: neither has its middle inside the other. */
 export function free(blocks, things) {
@@ -302,13 +367,15 @@ export const KINDS = {
 /** The kind of a thing by its name; a box for whatever has no model. */
 export const kindOf = (label) => Object.keys(KINDS).find((kind) => KINDS[kind][0].test(String(label || ' ').toLowerCase())) || 'box';
 
-/** The model of {label, at: [x, y, yaw], size: [ahead, left]}. */
-export function model(thing, chosen = false) {
-  const [, up, colour, parts] = KINDS[kindOf(thing.label)], [x, y, yaw] = thing.at, [ahead, left] = thing.size, out = [];
-  const cos = Math.cos(yaw), sin = Math.sin(yaw), glow = (c) => (chosen ? c.map((v, i) => Math.min(1, v * 0.55 + [0.55, 0.4, 0.05][i])) : c);
+/** The model of {label, at: [x, y, yaw], size: [ahead, left]}. With its shape, see shaped(), it is as high as the real one and has its colour. */
+export function model(thing, chosen = false, shape = null) {
+  const kind = kindOf(thing.label), [, usual, paint, parts] = KINDS[kind], [x, y, yaw] = thing.at, [ahead, left] = thing.size, out = [];
+  if (shape && kind === 'box') return unnamed(thing, chosen, shape);
+  const real = shape && kind !== 'flat' && kind !== 'door', up = real ? Math.max(usual * 0.65, Math.min(usual * 1.35, shape.up)) : usual, colour = real ? shape.colour : paint;
+  const cos = Math.cos(yaw), sin = Math.sin(yaw);
   for (const [a, l, z, pa, pl, pz, tint] of parts) {
     const da = a * ahead, dl = l * left;
-    box(out, [x + cos * da - sin * dl, y + sin * da + cos * dl, z * up], [pa * ahead, pl * left, pz * up], yaw, glow(Array.isArray(tint) ? tint : colour));
+    box(out, [x + cos * da - sin * dl, y + sin * da + cos * dl, z * up], [pa * ahead, pl * left, pz * up], yaw, chosen ? glow(Array.isArray(tint) ? tint : colour) : Array.isArray(tint) ? tint : colour);
   }
   return out;
 }
@@ -322,11 +389,23 @@ export function cloud(buffer) {
   return { count, cell, places, colours: new Uint8Array(buffer, 8 + 6 * count, 3 * count) };
 }
 
-/** The surface of a full 3D scan: {count, places, colours, corners} for the drawing. See pack() in services/full_scan.py for the format. */
+/**
+ * The surface of a full 3D scan: {count, places, colours, corners} for the drawing, and with photos on it also {uv, pages: [ImageBitmap], parts:
+ * [[from, how many] of `corners`, those without a photo first, then those of each page]}. See pack() in services/full_scan.py for the format.
+ */
 export async function surface(buffer) {
-  const raw = await new Response(new Blob([buffer]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
-  const [mark, count, faces] = new Uint32Array(raw, 0, 3), step = new Float32Array(raw, 12, 1)[0];
-  if (mark !== 0x31534254 || raw.byteLength !== 16 + 9 * count + 16 * faces) throw new Error('not a surface');
+  const head = new DataView(buffer), photos = head.getUint32(0, true) === 0x32534254, pages = [];
+  let packed = buffer;
+  if (photos) {
+    const size = head.getUint32(4, true), many = head.getUint32(8, true);
+    let at = 12 + 4 * many + size;
+    packed = buffer.slice(12 + 4 * many, at);
+    for (let n = 0; n < many; n++) { const long = head.getUint32(12 + 4 * n, true); pages.push(new Blob([buffer.slice(at, at + long)], { type: 'image/jpeg' })); at += long; }
+    if (many > 8 || at !== buffer.byteLength) throw new Error('not a surface');
+  }
+  const raw = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate'))).arrayBuffer();
+  const [mark, count, faces] = new Uint32Array(raw, 0, 3), step = new Float32Array(raw, 12, 1)[0], long = 16 + 9 * count + 16 * faces;
+  if (mark !== (photos ? 0x32474254 : 0x31534254) || raw.byteLength !== long + (photos ? 4 * (pages.length + 1) + 4 * count : 0)) throw new Error('not a surface');
   const steps = new Int16Array(raw, 16, 3 * count), tints = new Uint8Array(raw, 16 + 6 * count, 3 * count);
   const four = new DataView(raw, 16 + 9 * count), places = new Float32Array(3 * count), colours = new Uint8Array(3 * count), corners = new Uint32Array(6 * faces);
   for (let n = 0; n < 3; n++) {
@@ -340,8 +419,14 @@ export async function surface(buffer) {
     a += part(0, i);
     corners.set([a, a + part(1, i), a + part(2, i), a, a + part(2, i), a + part(3, i)], 6 * i);
   }
-  if (corners.some((c) => c >= count)) throw new Error('not a surface');
-  return { count, places, colours, corners };
+  for (let i = 0; i < corners.length; i++) if (corners[i] >= count) throw new Error('not a surface');
+  if (!photos) return { count, places, colours, corners };
+  const rest = new DataView(raw, long), uv = new Uint16Array(2 * count), parts = [];
+  for (let n = 0, from = 0; n <= pages.length; n++) { const many = 6 * rest.getUint32(4 * n, true); parts.push([from, many]); from += many; }
+  for (let n = 0; n < 2; n++) for (let i = 0, at = 0; i < count; i++) uv[2 * i + n] = at += rest.getUint16(4 * (pages.length + 1) + 2 * (n * count + i), true);
+  const small = globalThis.matchMedia?.('(pointer: coarse)').matches;  // a phone has less room for pictures: half the size each way
+  const open = async (page) => { const full = await createImageBitmap(page); if (!small) return full; const less = await createImageBitmap(full, { resizeWidth: full.width >> 1, resizeHeight: full.height >> 1, resizeQuality: 'medium' }); full.close(); return less; };
+  return { count, places, colours, corners, uv, parts, pages: await Promise.all(pages.map(open)) };
 }
 
 // ----- looking at it ----------------------------------------------------------------------------------
@@ -388,6 +473,10 @@ const POINTS = [`attribute vec3 place, colour; uniform mat4 view; uniform float 
 void main() { gl_Position = view * vec4(place, 1.0); gl_PointSize = clamp(size / gl_Position.w, 1.0, 40.0); tint = colour; }`,
 `precision mediump float; varying vec3 tint; void main() { gl_FragColor = vec4(tint, 1.0); }`];
 
+const SKIN = [`attribute vec3 place, colour; attribute vec2 uv; uniform mat4 view; varying vec3 more; varying vec2 at;
+void main() { gl_Position = view * vec4(place, 1.0); more = colour - 128.0 / 255.0; at = uv; }`,
+`precision mediump float; uniform sampler2D page; varying vec3 more; varying highp vec2 at; void main() { gl_FragColor = vec4(texture2D(page, at).rgb + more, 1.0); }`];
+
 /** Draws solids and points into a canvas, and lets one turn, move and enlarge the view. tap(across, down): somebody tapped there. */
 export class Space {
   constructor(canvas, { tap = null, painted = null } = {}) {
@@ -415,6 +504,7 @@ export class Space {
     };
     this.solid = program(SOLID);
     this.dots = program(POINTS);
+    this.skin = program(SKIN);
     gl.enable(gl.DEPTH_TEST);
     gl.clearColor(0.063, 0.082, 0.11, 1);
   }
@@ -430,7 +520,8 @@ export class Space {
 
   /** The points of cloud(), or the surface of surface(). */
   putCloud(points) {
-    for (const buffer of [this.points?.place, this.points?.colour, this.points?.order]) if (buffer) this.gl?.deleteBuffer(buffer);
+    for (const buffer of [this.points?.place, this.points?.colour, this.points?.order, this.points?.where]) if (buffer) this.gl?.deleteBuffer(buffer);
+    for (const page of this.points?.textures || []) this.gl?.deleteTexture(page);
     this.points = points && { ...points, new: true };
     this.draw();
   }
@@ -479,6 +570,8 @@ export class Space {
         const load = (data, kind) => { const buffer = gl.createBuffer(); gl.bindBuffer(kind, buffer); gl.bufferData(kind, data, gl.STATIC_DRAW); return buffer; };
         [p.place, p.colour] = [p.places, p.colours].map((data) => load(data, gl.ARRAY_BUFFER));
         p.order = p.corners && gl.getExtension('OES_element_index_uint') && load(p.corners, gl.ELEMENT_ARRAY_BUFFER);
+        p.where = p.uv && load(p.uv, gl.ARRAY_BUFFER);
+        p.textures = p.uv && p.pages.map((page) => this.picture(page));
         p.new = false;
       }
       gl.useProgram(this.dots);
@@ -491,11 +584,40 @@ export class Space {
       if (p.order) {  // from behind a surface isn't drawn, so one looks into the rooms through the walls in front
         gl.enable(gl.CULL_FACE);
         gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, p.order);
-        gl.drawElements(gl.TRIANGLES, p.corners.length, gl.UNSIGNED_INT, 0);
+        gl.drawElements(gl.TRIANGLES, p.uv ? p.parts[0][1] : p.corners.length, gl.UNSIGNED_INT, 0);
+        if (p.uv) {
+          gl.useProgram(this.skin);
+          gl.uniformMatrix4fv(gl.getUniformLocation(this.skin, 'view'), false, matrix);
+          gl.bindBuffer(gl.ARRAY_BUFFER, p.place);
+          attribute(this.skin, 'place', 3, gl.FLOAT, false, 0, 0);
+          gl.bindBuffer(gl.ARRAY_BUFFER, p.colour);
+          attribute(this.skin, 'colour', 3, gl.UNSIGNED_BYTE, true, 0, 0);
+          gl.bindBuffer(gl.ARRAY_BUFFER, p.where);
+          attribute(this.skin, 'uv', 2, gl.UNSIGNED_SHORT, true, 0, 0);
+          p.textures.forEach((page, n) => {
+            gl.bindTexture(gl.TEXTURE_2D, page);
+            gl.drawElements(gl.TRIANGLES, p.parts[n + 1][1], gl.UNSIGNED_INT, 4 * p.parts[n + 1][0]);
+          });
+        }
         gl.disable(gl.CULL_FACE);
       } else gl.drawArrays(gl.POINTS, 0, p.count);
     }
     this.painted?.();
+  }
+
+  /** A page of photos on the graphics card. */
+  picture(page) {
+    const { gl } = this, made = gl.createTexture(), most = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+    let image = page;
+    if (Math.max(page.width, page.height) > most) {
+      image = document.createElement('canvas');
+      [image.width, image.height] = [Math.min(most, page.width), Math.min(most, page.height)];
+      image.getContext('2d').drawImage(page, 0, 0, image.width, image.height);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, made);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGB, gl.RGB, gl.UNSIGNED_BYTE, image);
+    for (const [what, how] of [[gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR]]) gl.texParameteri(gl.TEXTURE_2D, what, how);
+    return made;
   }
 
   // ----- hands ------------------------------------------------------------------------------------------
