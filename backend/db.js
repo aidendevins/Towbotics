@@ -5,6 +5,9 @@ const pool = new Pool({
   ssl: process.env.NODE_ENV === 'production' ? { rejectUnauthorized: false } : false,
 });
 
+// A connection that isn't in use may be dropped at any time. Without this, that would end the whole server; the next query opens a new one.
+pool.on('error', (error) => console.error('[db] a connection was lost:', error.message));
+
 // Initialize tables on first connection
 async function initDB() {
   const client = await pool.connect();

@@ -87,7 +87,7 @@ const server = app.listen(PORT, async () => {
     if (!process.env.FRONTEND_URL) console.warn('⚠️  FRONTEND_URL not set — CORS will block frontend requests. Set it in Railway Variables.');
     if (!process.env.DATABASE_URL) console.warn('⚠️  DATABASE_URL not set — analytics will not be saved. Add a reference from Postgres in Railway.');
   }
-  if (process.env.DATABASE_URL) await initDB();
+  if (process.env.DATABASE_URL) await initDB().catch((error) => console.error('[db] not ready:', error.message));  // the rest works without it
 });
 
 require('./testing/robot').attach(server, allowedOrigins);

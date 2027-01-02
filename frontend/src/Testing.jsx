@@ -79,16 +79,21 @@ export default function Testing() {
     setInside(false);
   }, []);
 
+  const framed = useRef(false), openFrame = useRef();  // whether the address of the robot's pages is the one for the permission as it is now
   const look = useCallback(async () => {
     try {
       setState(await ask('/state'));
       setProblem('');
+      if (!framed.current) openFrame.current();
     } catch (error) {
       if (error.status === 401) leave(); else setProblem('Website server not answering');
     }
   }, [leave]);
   // The robot's pages get a new address when the permission changes, because it is part of the address.
-  const openFrame = useCallback(() => ask('/frame', 'POST').then(({ path }) => setFrame(SERVER + path)).catch(() => {}), []);
+  openFrame.current = () => {
+    framed.current = true;
+    ask('/frame', 'POST').then(({ path }) => setFrame(SERVER + path)).catch(() => { framed.current = false; });  // look() tries again
+  };
 
   useEffect(() => { document.title = 'Towbot console'; }, []);
   useEffect(() => {
@@ -96,14 +101,14 @@ export default function Testing() {
     const readLogs = () => ask('/logs').then((value) => { setLogs(value.logs); setLogsProblem(''); }).catch((e) => setLogsProblem(e.message));
     const readMemory = () => ask('/memory').then((value) => { setMemory(value); setMemoryProblem(''); }).catch((e) => setMemoryProblem(e.message));
     const readMaps = () => ask('/environments').then((value) => { setMaps(value.environments); setMapsProblem(''); }).catch((e) => setMapsProblem(e.message));
-    openFrame();
+    openFrame.current();
     look();
     readLogs();
     readMemory();
     readMaps();
     const timers = [setInterval(look, 5000), setInterval(readLogs, 30000), setInterval(readMemory, 30000), setInterval(readMaps, 30000)];
     return () => timers.forEach(clearInterval);
-  }, [inside, look, openFrame]);
+  }, [inside, look]);
 
   useEffect(() => {
     if (!inside || !watching) return undefined;
@@ -121,7 +126,10 @@ export default function Testing() {
 
   // While this is open on Towbot's Wi-Fi, a device elsewhere may take over what was armed here. The browser answers the server's pings by
   // itself, in a background tab too.
-  const near = inside && Boolean(state?.wifi);
+  // While Towbot is away for a moment nobody can tell which Wi-Fi this is, so what held before still does.
+  const [home, setHome] = useState({ near: false, mine: false });
+  useEffect(() => { if (state?.online) setHome({ near: Boolean(state.wifi), mine: Boolean(state.handover?.mine) }); }, [state]);
+  const near = inside && home.near;
   useEffect(() => {
     if (!near) return undefined;
     let socket, timer, over = false;
@@ -134,7 +142,7 @@ export default function Testing() {
     return () => { over = true; clearTimeout(timer); socket.close(); };
   }, [near]);
   // A laptop that falls asleep would end it, so its screen stays on. Browsers allow that only for a page that can be seen.
-  const holding = near && Boolean(state.handover?.mine);
+  const holding = near && home.mine;
   useEffect(() => {
     if (!holding || !navigator.wakeLock) return undefined;
     let lock, over = false;
@@ -151,9 +159,9 @@ export default function Testing() {
     choose('logs');
     try { setOpen({ name, text: (await ask(`/logs/${encodeURIComponent(name)}`)).text }); setLogsProblem(''); } catch (e) { setLogsProblem(e.message); }
   };
-  const unlocked = () => { look(); openFrame(); };
+  const unlocked = () => { look(); openFrame.current(); };
   const small = tab === 'live';  // the robot's page has a list of its own at the left
-  const online = Boolean(state?.online) && !problem;
+  const online = Boolean(state?.online) && !problem, sure = problem ? null : state;  // without the server, nobody knows who has control now
   // The same permission as on the robot's own pages, which the server checks. It waits longer for the robot than this page usually does.
   const forget = online && state.control ? async (id) => { await ask(`/lessons/${id}/forget`, 'POST', 30000); setGone((ids) => [...ids, id]); } : null;
   const waiting = problem ? 'Website server not answering' : state ? 'No system detected' : 'Looking for Towbot…';
@@ -186,16 +194,16 @@ export default function Testing() {
           <h1 className="text-lg font-semibold mr-auto">{TABS.find(([id]) => id === tab)[1]}</h1>
           <span role="status" className="flex flex-wrap gap-2">
             {problem ? <Badge tone="warn">{problem}</Badge> : <Badge tone={state?.online ? 'good' : 'calm'}>{!state ? 'Connecting…' : state.online ? 'Towbot online' : 'Towbot offline'}</Badge>}
-            {state?.online && <Badge tone={state.handover?.boss === 'other' ? 'warn' : state.wifi || state.handover?.boss === 'me' || (!state.control && state.invited && state.supervised) ? 'good' : state.control ? 'warn' : 'calm'}>{state.handover?.boss ? (state.handover.boss === 'me' ? 'You have control' : 'Another device has control') : state.wifi ? 'Control: on its Wi-Fi' : state.control ? `Control until ${clock(state.until)}` : state.invited && state.supervised ? 'Chat: supervised' : 'Watch only'}</Badge>}
-            {watching && state?.online && <Badge tone="good">You’re supervising</Badge>}
+            {sure?.online && <Badge tone={state.handover?.boss === 'other' ? 'warn' : state.wifi || state.handover?.boss === 'me' || (!state.control && state.invited && state.supervised) ? 'good' : state.control ? 'warn' : 'calm'}>{state.handover?.boss ? (state.handover.boss === 'me' ? 'You have control' : 'Another device has control') : state.wifi ? 'Control: on its Wi-Fi' : state.control ? `Control until ${clock(state.until)}` : state.invited && state.supervised ? 'Chat: supervised' : 'Watch only'}</Badge>}
+            {watching && sure?.online && <Badge tone="good">You’re supervising</Badge>}
           </span>
           <button type="button" onClick={leave} className={`lg:hidden text-sm ${SOFT}`}>Log out</button>
         </header>
         {tab === 'live' && state?.online && state.wifi && state.invitable && (watching || !state.handover) && <Supervise on={watching} set={setWatching} />}
         {(tab === 'live' || tab === 'manual') && state?.online && !state.wifi && !(state.handover && (state.invited || state.control)) && <Permission chat={tab === 'live'} state={state} onUnlocked={unlocked} onLock={() => { sessionStorage.removeItem(CONTROL); unlocked(); }} />}
-        {state?.online && state.handover && (state.wifi || state.invited || state.control) && <Handover state={state} look={look} />}
+        {sure?.online && state.handover && (state.wifi || state.invited || state.control) && <Handover state={state} look={look} />}
         <main className="flex-1 min-h-0">
-          {tab === 'overview' && <Overview state={state} mapping={maps?.find((one) => one.id === state?.mapping)} logs={logs} problem={logsProblem} go={choose} show={show} />}
+          {tab === 'overview' && <Overview state={sure} problem={logsProblem} mapping={maps?.find((one) => one.id === state?.mapping)} logs={logs} go={choose} show={show} />}
           {/* Kept while another tab is open, so the chat stays where it was */}
           <div className={`h-full ${tab === 'live' ? '' : 'hidden'}`}>
             {!online ? <EmptyLive title={waiting} go={choose} /> : frame && <iframe key={frame} title="Towbot" src={frame} className="block w-full h-full border-0" />}
@@ -509,7 +517,10 @@ function Manual({ online, waiting, allowed, frame }) {
 
   useEffect(() => {
     if (!on) return undefined;
+    const letGo = () => { now.current.held.clear(); setHeld([]); send(); };
     const key = (down) => (event) => {
+      // A Mac doesn't say when a key is released while ⌘ is down, so nothing is held with it
+      if (event.key === 'Meta' || event.metaKey) { if (now.current.held.size) letGo(); return undefined; }
       if (event.key === 'Escape' && down) return finish('You pressed Escape.');
       if (!(event.key in KEYS)) return undefined;
       event.preventDefault();
@@ -529,7 +540,7 @@ function Manual({ online, waiting, allowed, frame }) {
       removeEventListener('blur', away);
       document.removeEventListener('visibilitychange', hidden);
     };
-  }, [on, hold, finish]);
+  }, [on, hold, finish, send]);
   useEffect(() => () => { const { socket } = now.current; now.current.socket = null; socket?.close(); }, []);
 
   const pad = (way, turn, name, place) => (

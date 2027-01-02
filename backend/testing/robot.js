@@ -12,6 +12,7 @@ const BACKLOG = 32 << 20;      // bytes waiting for a slow visitor
 let robot = null;              // {socket, ip, since}
 let driver = null;             // the browser that drives by hand
 let last = 0;
+let drives = 0;                // the number of the last driving: the robot says which one an answer is about
 const waiting = new Map();     // id -> the answer to a visitor
 const FORGET = /^\/api\/lessons\/([0-9a-f]{12})\/forget$/;
 
@@ -81,7 +82,7 @@ const HEADERS = (origins) => ({
 function pass(req, res, path, origins, done) {
   if (!robot) return res.status(503).json({ error: 'Towbot is not connected to the website.' });
   const id = last = (last % 0xffffffff) + 1;
-  const late = setTimeout(() => { finish(id); if (!res.headersSent) res.status(504).json({ error: 'No answer from Towbot.' }); }, PATIENCE);
+  const late = setTimeout(() => { finish(id); tell({ cancel: id }); if (!res.headersSent) res.status(504).json({ error: 'No answer from Towbot.' }); }, PATIENCE);
   waiting.set(id, { res, late, origins, done, forgets: req.method === 'POST' && FORGET.exec(path)?.[1] });
   res.on('close', () => { if (waiting.has(id)) { finish(id); tell({ cancel: id }); } });
   tell({ id, path, accept: req.headers.accept, last: req.headers['last-event-id'], ...(req.method === 'POST' ? { body: req.body || {} } : {}) });
@@ -104,6 +105,9 @@ function lost(socket) {
   }
   if (driver) end(driver, 'The connection to Towbot was lost.');
 }
+
+/** Whether this is about the driving that goes on, and not about one that ended just before. A robot with older software gives no number. */
+const about = ({ number }) => Boolean(driver) && (number === undefined || number === driver.number);
 
 function hear(data, binary) {
   if (binary) {
@@ -130,9 +134,9 @@ function hear(data, binary) {
   } else if (message.beat) {
     if (driver?.readyState === 1) driver.send(JSON.stringify({ beat: message.beat }));
   } else if (message.manual === 'on') {
-    driver?.send(JSON.stringify({ on: true }));
+    if (about(message)) driver.send(JSON.stringify({ on: true }));
   } else if (message.manual === 'off') {
-    if (driver) end(driver, message.why, false);
+    if (about(message)) end(driver, message.why, false);
   } else if (message.reports) {
     logs.missing(message.reports).then((want) => want.length && tell({ want })).catch((error) => console.error('[testing] logs:', error.message));
   } else if (message.report) {
@@ -202,11 +206,19 @@ function drive(browser, req) {
   let begun = false;
   const refuse = (why) => { browser.send(JSON.stringify({ off: true, why })); browser.close(); };
   const slow = setTimeout(() => browser.close(), 5000);
+  let answered = true;
+  const beat = setInterval(() => {  // a phone that lost its signal doesn't say goodbye
+    if (!answered) return browser.terminate();
+    answered = false;
+    browser.ping();
+  }, HERE);
+  browser.on('pong', () => { answered = true; });
   browser.on('error', () => {});
-  browser.on('close', () => { clearTimeout(slow); end(browser); });
+  browser.on('close', () => { clearTimeout(slow); clearInterval(beat); end(browser); });
   browser.on('message', (data) => {
     let message;
     try { message = JSON.parse(data); } catch { return browser.close(); }
+    if (!message || typeof message !== 'object') return browser.close();
     if (begun) {
       const values = message.drive;
       if (browser === driver && Array.isArray(values) && values.length === 3 && values.every(Number.isFinite)) tell({ drive: values });
@@ -220,15 +232,16 @@ function drive(browser, req) {
     const borrowed = !sameWifi(req) && !unlocked && Boolean(now) && Boolean(access.read(message.control, 'remote'));
     if (!sameWifi(req) && !unlocked && !borrowed) return refuse('Control is locked. Join the Wi-Fi of the robot, or enter the control password.');
     if (!robot) return refuse('Towbot is not connected to the website.');
+    if (driver && page && driver.page === page) end(driver, 'Manual control began again.');  // its connection was lost, and this is the next one
     if (driver) return refuse('Somebody else is driving.');
     begun = true;
-    driver = Object.assign(browser, { page, borrowed });
+    driver = Object.assign(browser, { page, borrowed, number: drives += 1 });
     if (!sameWifi(req) && !borrowed) {
       const over = setTimeout(() => end(browser, 'Control is locked again. Enter the control password.'), unlocked.until - Date.now());
       browser.on('close', () => clearTimeout(over));
     }
     console.log('[testing] manual control begins');
-    tell({ manual: 'begin' });
+    tell({ manual: 'begin', number: browser.number });
   });
 }
 
@@ -248,6 +261,7 @@ function stay(browser, req) {
   browser.on('message', (data) => {
     let message;
     try { message = JSON.parse(data); } catch { return browser.close(); }
+    if (!message || typeof message !== 'object') return browser.close();
     if (page || !access.read(message.page, 'page') || !access.PAGE.test(message.who)) return browser.close();
     clearTimeout(slow);
     page = message.who;

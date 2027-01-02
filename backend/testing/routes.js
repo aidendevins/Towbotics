@@ -40,6 +40,7 @@ api.post('/unlock', (req, res) => {
 // "I'm supervising", which the page repeats every few seconds.
 api.post('/supervise', (req, res) => {
   if (typeof req.body?.page !== 'string' || !access.PAGE.test(req.body.page)) return res.status(400).json({ error: 'Which page?' });
+  if (req.body.on === true && !robot.online()) return res.status(503).json({ error: 'Towbot is not connected to the website.' });  // it may be back soon
   if (req.body.on === true && !robot.sameWifi(req)) return res.status(403).json({ error: 'Only somebody on Towbot’s Wi-Fi can supervise it.' });
   robot.supervise(req.body.page, req.body.on === true);
   res.json({ supervised: robot.supervised() });

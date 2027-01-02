@@ -95,13 +95,17 @@ async function save(sent, mapText, scanText) {
   let scan = bytes(scanText, SCAN);
   if (scan && (scan.length < 8 || scan.length !== 8 + 9 * scan.readUInt32LE(0))) scan = null;
   about.points = scan ? scan.readUInt32LE(0) : 0;
+  /** The full scan whose file is here stays on offer until the file of a newer one has come. */
+  const before = (old) => { const had = [old?.about.full, old?.about.had].find((each) => each && each.n === old.full_n); if (had && about.full && had.n !== about.full.n) about.had = had; };
   if (!stored()) {
     const old = kept.get(about.id);
+    before(old);
     kept.set(about.id, { ...old, about, map, scan, number: old?.number ?? Math.max(0, ...[...kept.values()].map((e) => e.number)) + 1, edits: old?.edits ?? null });
     for (const id of [...kept.keys()].filter((each) => !kept.get(each).about.maps).sort().reverse().slice(MOST)) kept.delete(id);
     return about.full && about.full.n !== old?.full_n ? about.id : null;
   }
   await table();
+  before((await pool.query('SELECT about, full_n FROM testing_environments WHERE id = $1', [about.id])).rows[0]);
   await pool.query(`INSERT INTO testing_environments (id, about, map, scan, number)
     VALUES ($1, $2, $3, $4, (SELECT COALESCE(MAX(number), 0) + 1 FROM testing_environments))
     ON CONFLICT (id) DO UPDATE SET about = $2, map = $3, scan = $4`, [about.id, JSON.stringify(about), map, scan]);
@@ -153,8 +157,8 @@ async function saveFull(id, n, text) {
   await pool.query('UPDATE testing_environments SET "full" = $2, full_n = $3 WHERE id = $1', [id, file, n]);
 }
 
-/** A full scan is offered once its file is here. Until then, `coming`. */
-const shown = ({ about, number, edits, full_n: here }) => ({ things: [], ...about, ...('full' in about && { full: about.full?.n === here ? about.full : null, coming: Boolean(about.full && about.full.n !== here) }), number, name: edits?.name || '', edits: edits?.things || {}, ...(edits?.out && { out: true }) });
+/** A full scan is offered once its file is here. Until then, `coming`, with the one from before if there is one. */
+const shown = ({ about: { had, ...about }, number, edits, full_n: here }) => ({ things: [], ...about, ...('full' in about && { full: [about.full, had].find((each) => each && each.n === here) ?? null, coming: Boolean(about.full && about.full.n !== here) }), number, name: edits?.name || '', edits: edits?.things || {}, ...(edits?.out && { out: true }) });
 
 /** The newest first. The ids begin with the time. `edits` are the changes to `things`: {id: {label, at, size, gone}}. */
 async function list() {

@@ -287,6 +287,26 @@ test('manual control: locked away from home, one driver, ends with the browser',
   assert.equal((await call('/api/testing/stop', { token: null, body: {} })).status, 401);
   assert.deepEqual(heard.filter((m) => m.drive), [{ drive: [0.5, 0, 4] }]);
 });
+test('a late answer about the last driving does not end the next one, and a lost page may begin again', async () => {
+  const number = () => heard.filter((m) => m.manual === 'begin').at(-1).number, started = (many) => until(() => heard.filter((m) => m.manual === 'begin').length === many);
+  const before = heard.filter((m) => m.manual === 'begin').length, one = await wheel({ ip: HOME, who: 'page-one-1' });
+  await started(before + 1);
+  const first = number(), two = await wheel({ ip: HOME, who: 'page-one-1' });   // the same page: its first connection is dead
+  await started(before + 2);
+  assert(one.got.some((m) => m.off) && number() !== first);
+  robot.send(JSON.stringify({ manual: 'off', why: 'old', number: first }));
+  await new Promise((r) => setTimeout(r, 50));
+  assert(!two.got.some((m) => m.off));
+  robot.send(JSON.stringify({ manual: 'off', why: 'new', number: number() }));
+  assert.equal((await until(() => two.got.find((m) => m.off))).why, 'new');
+});
+test('what is no object does not end the server', async () => {
+  for (const path of ['/drive', '/here']) {
+    const socket = new WebSocket(`${base.replace('http', 'ws')}${path}`, { headers: { origin: SITE } });
+    await new Promise((done) => { socket.on('open', () => socket.send('null')); socket.on('close', done); });
+  }
+  assert.equal((await call('/api/testing/state')).status, 200);
+});
 test('manual control ends when the robot is gone', async () => {
   const one = await wheel({ ip: HOME });
   await until(() => one.got.find((m) => m.on));
@@ -506,6 +526,8 @@ test('a full 3D scan comes by itself, is offered once it is here, and is asked f
   assert.equal(await here.save({ ...about, n: '4'.repeat(16) }, png, null), null);  // the map has grown, the scan is the same
   assert.deepEqual((await one()).full, scan);
   assert.equal(await here.save({ ...about, full: { ...scan, n: 'abcdef02' } }, png, null), id);  // a newer scan
+  assert.equal(await here.save({ ...about, full: { ...scan, n: 'abcdef03' } }, png, null), id);
+  assert.deepEqual([(await one()).full, (await one()).coming, 'had' in await one()], [scan, true, false]);  // until it is here, the old one
   assert.equal((await here.save({ ...about, full: { n: 'x' } }, png, null)), null);
   here.kept.delete(id);
 });

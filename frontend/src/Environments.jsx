@@ -25,9 +25,12 @@ const inPage = (colour) => `rgb(${brighter(colour).map((v) => Math.round(v * 255
 
 const files = new Map();  // address -> what was read. The state of the map is part of the address
 export const forgetEnvironments = () => files.clear();
+/** Changes when the file does. A full 3D scan is big and stays the same while the rest of the map changes. */
+const state = (one, what) => (what === 'full' ? one.full?.n : one.n);
 function get(one, what) {
-  const key = `${one.id}/${what}?n=${one.n}`;
+  const key = `${one.id}/${what}?n=${state(one, what)}`;
   if (!files.has(key)) {
+    if (what === 'full') for (const old of files.keys()) if (old.includes('/full?')) files.delete(old);  // one is enough for the memory of a phone
     const file = fetch(`${API_URL}/testing/environments/${key}`, { headers: auth(), signal: AbortSignal.timeout(what === 'full' ? 240000 : 60000) })
       .then((reply) => { if (!reply.ok) throw new Error('This map can’t be loaded.'); return what === 'map' ? reply.blob().then(createImageBitmap) : reply.arrayBuffer().then(what === 'full' ? surface : cloud); });
     files.set(key, file);
@@ -39,11 +42,16 @@ function get(one, what) {
 
 function useFile(one, what, wanted = true) {
   const [found, setFound] = useState({});
-  const key = `${one.id}/${what}/${one.n}`;
+  const key = `${one.id}/${what}/${state(one, what)}`;
   useEffect(() => {
-    let here = true;
-    if (wanted) get(one, what).then((file) => here && setFound({ key, file }), (error) => here && setFound({ key, problem: error.message }));
-    return () => { here = false; };
+    let here = true, again;
+    const load = () => get(one, what).then((file) => here && setFound({ key, file }), (error) => {
+      if (!here) return;
+      setFound({ key, problem: error.message });
+      again = setTimeout(load, 15000);
+    });
+    if (wanted) load();
+    return () => { here = false; clearTimeout(again); };
   }, [key, wanted]);  // eslint-disable-line react-hooks/exhaustive-deps
   return found.key === key ? found : {};
 }
